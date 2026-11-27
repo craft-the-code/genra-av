@@ -343,5 +343,7 @@
   "stats.cleaned.none": "nothing to clean yet",
   "health.summary.fix": "See {n} things to fix",
   "health.summary.more": "See your computer",
-  "guard.blocked": "Genra blocked {name} from {place}: it is in quarantine, and you can restore it for 30 days from the history."
+  "guard.blocked": "Genra blocked {name} from {place}: it is in quarantine, and you can restore it for 30 days from the history.",
+  "settings.online_lookup": "Online check",
+  "settings.online_lookup.text": "To check a file, Genra sends the first 5 characters of its fingerprint (shared by about one file in a million), never the file. The match is made on your computer."
 }

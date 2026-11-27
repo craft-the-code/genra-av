@@ -343,5 +343,7 @@
   "stats.cleaned.none": "chưa có gì cần dọn",
   "health.summary.fix": "Xem {n} việc nên sửa",
   "health.summary.more": "Xem máy của bạn",
-  "guard.blocked": "Genra đã chặn {name} từ {place}: tệp được cách ly, lấy lại được trong 30 ngày ở Lịch sử & hoàn tác."
+  "guard.blocked": "Genra đã chặn {name} từ {place}: tệp được cách ly, lấy lại được trong 30 ngày ở Lịch sử & hoàn tác.",
+  "settings.online_lookup": "Kiểm tra trực tuyến",
+  "settings.online_lookup.text": "Để kiểm tra một tệp, Genra gửi 5 ký tự đầu của dấu vân tay tệp (chung cho khoảng một tệp trong một triệu), không bao giờ gửi tệp. So khớp làm trên máy bạn."
 }
