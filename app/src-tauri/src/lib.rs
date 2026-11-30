@@ -1058,6 +1058,17 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     app.restart()
 }
 
+/// "Mở cùng máy": a login item that starts Genra hidden. `macos_launcher` exists
+/// only in the macOS build of the plugin, so it is set behind a cfg.
+fn autostart_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    let builder = tauri_plugin_autostart::Builder::new()
+        .app_name(tray::LOGIN_NAME)
+        .arg(tray::HIDDEN_ARG);
+    #[cfg(target_os = "macos")]
+    let builder = builder.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
+    builder.build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1078,13 +1089,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .app_name(tray::LOGIN_NAME)
-                .arg(tray::HIDDEN_ARG)
-                .macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent)
-                .build(),
-        )
+        .plugin(autostart_plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data = genra_av_core::paths::data_dir().or_else(|_| app.path().app_data_dir())?;
