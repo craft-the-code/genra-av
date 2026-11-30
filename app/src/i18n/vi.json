@@ -330,5 +330,17 @@
   "settings.guard.text": "Khi Genra đang mở, mỗi tệp mới trong Downloads và Zalo được kiểm tra ngay, USB được quét khi cắm vào. Không thấy gì thì Genra im lặng.",
   "settings.autostart": "Mở cùng máy",
   "settings.autostart.text": "Genra chạy ở khay hệ thống khi bạn mở máy để canh gác, cửa sổ không hiện ra. Đóng cửa sổ thì Genra vẫn canh gác ở khay.",
-  "settings.autostart.error": "Chưa đặt được: {detail}"
+  "settings.autostart.error": "Chưa đặt được: {detail}",
+  "nav.machine.todo": "(có việc cần sửa)",
+  "stats.label": "Số liệu",
+  "stats.files": "Tệp đã kiểm tra",
+  "stats.files.sub": "lần quét gần nhất {when}",
+  "stats.files.none": "chưa quét lần nào",
+  "stats.blocked": "Đã chặn",
+  "stats.blocked.sub": "7 ngày qua",
+  "stats.cleaned": "Đã dọn",
+  "stats.cleaned.sub": "hoàn tác được {days} ngày",
+  "stats.cleaned.none": "chưa có gì cần dọn",
+  "health.summary.fix": "Xem {n} việc nên sửa",
+  "health.summary.more": "Xem máy của bạn"
 }

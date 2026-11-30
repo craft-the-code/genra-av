@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
+### Added
+- "Tổng quan" (mock 2): three numbers under the band, files the last finished scan checked, files
+  quarantined in the last 7 days, repairs still undoable (with the days left on the oldest), and a
+  "Sức khoẻ máy" card with up to four health items and a link to "Máy của bạn" while nothing is
+  found.
+- Sidebar (mock 1): a red dot on "Máy của bạn" while a health fix or a bad startup item waits.
+
+### Fixed
+- The window redraws when the machine overview arrives on any page, not only on "Máy của bạn".
+
 ## [0.3.1] - 2026-11-30
 
 The v0.3.0 tag never became a release: its Windows and Linux builds failed. 0.3.1 is 0.3.0 with
