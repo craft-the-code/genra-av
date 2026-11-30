@@ -2009,6 +2009,12 @@ async function start() {
     void refreshHistory();
     render();
   });
+  // Mock 7: the guard moved a sure find aside itself; "Lấy lại" is in the history below.
+  await api.onGuardBlocked((b) => {
+    state.notice = { tone: "ok", text: t("guard.blocked", { name: b.name, place: b.place }) };
+    void refreshHistory();
+    render();
+  });
   await api.onGuardUsb((u) => {
     state.guardUsb = u;
     render();

@@ -12,6 +12,12 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   found.
 - Sidebar (mock 1): a red dot on "Máy của bạn" while a health fix or a bad startup item waits.
 
+- Folder guard blocks (mock 7): a find the pack is sure of (a malware finding marked for
+  quarantine, after the signed-program rail) that is not an Office document is moved to quarantine
+  by the guard itself, kept in the history with "Lấy lại" for 30 days, and told once as "Genra AV đã
+  chặn mã độc: <file> từ <place>". Office documents are still only reported, so "Dọn sạch giúp tôi"
+  keeps their data; untrusted list matches and signed programs still wait for the user.
+
 ### Fixed
 - The window redraws when the machine overview arrives on any page, not only on "Máy của bạn".
 
