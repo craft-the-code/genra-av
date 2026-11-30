@@ -221,12 +221,18 @@ function rulesLine(): string {
   return t("footer.rules.bundled");
 }
 
+/** Mock 1: a red dot on "Máy của bạn" while a health fix or an unknown-and-bad startup item waits. */
+function machineNeedsYou(): boolean {
+  const m = state.machine;
+  return !!m && (attention(m).length > 0 || m.startup.some((s) => s.verdict === "bad"));
+}
+
 function sidebar(): string {
   const items = PAGES.map(
     ({ id, icon: ic }) =>
       `<li><button class="nav-item" data-action="nav" data-page="${id}" data-fid="nav-${id}"${
         state.page === id ? ' aria-current="page"' : ""
-      }>${line(ic)}<span>${esc(t(`nav.${id}`))}</span></button></li>`,
+      }>${line(ic)}<span>${esc(t(`nav.${id}`))}</span>${id === "machine" && machineNeedsYou() ? `<span class="nav-dot" aria-hidden="true"></span><span class="sr-only">${esc(t("nav.machine.todo"))}</span>` : ""}</button></li>`,
   ).join("");
   return `<aside class="side">
     <div class="brand">${mark}<span class="brand-name">GENRA <span>AV</span></span></div>
@@ -626,12 +632,59 @@ function noticeBlock(): string {
   return n ? `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}</span></div>` : "";
 }
 
+/** Days a repair or quarantine stays undoable (KEEP_DAYS in the journal and quarantine). */
+const KEEP_DAYS = 30;
+const DAY = 86_400;
+
+/** Mock 2: three numbers under the band. Files the last full scan of the usual places looked at,
+ * what was moved aside in the last 7 days, what was cleaned and can still be undone. */
+function statsRow(): string {
+  const h = state.history;
+  if (!h || state.quick.running) return "";
+  const now = Date.now() / 1000;
+  const lastScan = h.entries.find((e) => e.kind === "quick_scan" && !e.stopped);
+  const week = now - 7 * DAY;
+  const blocked =
+    h.entries.filter((e) => e.kind === "quarantine" && !e.undone && e.at >= week).length +
+    h.other_quarantine.filter((q) => q.quarantined_at >= week).length;
+  const cleaned = h.entries.filter((e) => e.kind === "repair" && !e.undone && e.can_undo && e.at >= now - KEEP_DAYS * DAY);
+  if (!lastScan && !blocked && !cleaned.length) return "";
+  const oldest = cleaned.length ? Math.min(...cleaned.map((e) => e.at)) : 0;
+  const daysLeft = Math.max(1, Math.ceil((oldest + KEEP_DAYS * DAY - now) / DAY));
+  const tile = (id: string, label: string, value: string, sub: string) =>
+    `<div class="stat" role="group" aria-labelledby="stat-${id}"><div class="stat-label" id="stat-${id}">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></div>`;
+  return `<section class="stats" aria-label="${esc(t("stats.label"))}">
+    ${tile("files", t("stats.files"), lastScan ? nf(lastScan.files ?? 0) : "—", lastScan ? t("stats.files.sub", { when: fmtWhen(lastScan.at) }) : t("stats.files.none"))}
+    ${tile("blocked", t("stats.blocked"), nf(blocked), t("stats.blocked.sub"))}
+    ${tile("cleaned", t("stats.cleaned"), nf(cleaned.length), cleaned.length ? t("stats.cleaned.sub", { days: daysLeft }) : t("stats.cleaned.none"))}
+  </section>`;
+}
+
+/** Mock 2: the machine's health in one card on "Tổng quan" while nothing else needs the user. */
+function healthSummary(): string {
+  const m = state.machine;
+  if (!m || state.quick.running || remainingHits().length) return "";
+  const items = [...attention(m), ...m.health.filter((x) => !attention(m).includes(x) && x.status !== "unknown")].slice(0, 4);
+  if (!items.length) return "";
+  const rows = items
+    .map((x) => `<li class="row compact">${icon(healthTone(x.status))}<div class="row-text"><div class="row-name">${esc(tr(x.title_vi, x.title_en))}</div></div><span></span></li>`)
+    .join("");
+  const todo = attention(m).length;
+  const go = `<button class="link" data-action="nav" data-page="machine" data-fid="health-go">${esc(todo ? t("health.summary.fix", { n: todo }) : t("health.summary.more"))}</button>`;
+  return `<section class="card health-summary" aria-labelledby="health-summary-title">
+    <h2 class="overline" id="health-summary-title">${esc(t("machine.health"))}</h2>
+    <ul class="rows">${rows}</ul>${go}
+  </section>`;
+}
+
 function overview(): string {
   return `<h1 tabindex="-1">${esc(t("overview.title"))}</h1>
     ${noticeBlock()}
     ${band()}
+    ${statsRow()}
     ${customCard()}
     ${hitsCard()}
+    ${healthSummary()}
     ${historyCard()}
     <p class="hint">${esc(t("hint.drop"))}</p>`;
 }
@@ -1536,7 +1589,8 @@ async function loadMachine(refresh: boolean) {
     state.machineError = String(e);
   }
   state.machineLoading = false;
-  if (state.page === "machine") render();
+  // "Tổng quan" shows a health summary and the sidebar a dot, so every page redraws.
+  render();
 }
 
 /** "Sửa giúp tôi" and "Tắt" share this: run, say what happened with its undo, read the machine again. */

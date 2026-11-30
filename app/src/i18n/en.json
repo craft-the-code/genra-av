@@ -330,5 +330,17 @@
   "settings.guard.text": "While Genra is open, every new file in Downloads and Zalo is checked at once, and a USB stick is scanned when plugged in. If nothing is found, Genra stays quiet.",
   "settings.autostart": "Start with the computer",
   "settings.autostart.text": "Genra starts in the system tray when you sign in, to guard, without opening its window. Closing the window keeps it guarding from the tray.",
-  "settings.autostart.error": "Could not set it: {detail}"
+  "settings.autostart.error": "Could not set it: {detail}",
+  "nav.machine.todo": "(something to fix)",
+  "stats.label": "Numbers",
+  "stats.files": "Files checked",
+  "stats.files.sub": "last scan {when}",
+  "stats.files.none": "no scan yet",
+  "stats.blocked": "Blocked",
+  "stats.blocked.sub": "last 7 days",
+  "stats.cleaned": "Cleaned",
+  "stats.cleaned.sub": "undo for {days} more days",
+  "stats.cleaned.none": "nothing to clean yet",
+  "health.summary.fix": "See {n} things to fix",
+  "health.summary.more": "See your computer"
 }

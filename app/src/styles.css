@@ -388,3 +388,19 @@ legend { font-size: 17px; line-height: 24px; font-weight: 700; padding: 0; margi
 .plan-note { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
 .spinner.small { width: 14px; height: 14px; border-width: 2px; }
 .btn.small { padding: 6px 12px; font-size: 13px; flex: none; }
+
+/* Mock 1: a dot on "Máy của bạn" while something there needs the user. */
+.nav-item { position: relative; }
+.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger, #d92d20); margin-left: auto; flex: none; }
+
+/* Mock 2: three numbers under the band. */
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 14px 16px; min-width: 0; }
+.stat-label { font-size: 12px; line-height: 16px; color: var(--text-muted); }
+.stat-value { font-size: 24px; line-height: 32px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.stat-sub { font-size: 12px; line-height: 16px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats + .card { margin-top: 16px; }
+.row.compact { padding: 6px 0; }
+.row.compact + .row.compact { border-top: 0; }
+.health-summary .link { margin-top: 8px; }
+@media (max-width: 560px) { .stats { grid-template-columns: 1fr; } }
