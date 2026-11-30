@@ -50,7 +50,7 @@ lookup, switched off) stay open for the next version.
 
 - [x] Folder guard: Downloads, Zalo and USB sticks watched while Genra runs, notify only on a find (#35);
       tray, close-to-tray and "Mở cùng máy" (#36). Not yet: the separate `genra-guard` process of
-      ADR 0003, moving malware aside automatically from the guard.
+      ADR 0003. Moving sure, non-Office malware aside from the guard: since #45.
 - [x] Explorer context menu "Kiểm tra bằng Genra AV", one running Genra (#34). Not yet: the Windows 11
       top-level menu (needs a signed sparse package), macOS Finder.
 - [x] "Soạn lời nhắn" (#33); repair plan before the press (#32); dependencies (#31).

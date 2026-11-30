@@ -196,5 +196,7 @@ export const onRulesChanged = (f: () => void): Promise<UnlistenFn> => listen("ru
 export const onOpenPath = (f: (path: string) => void): Promise<UnlistenFn> => listen<string>("open-path", (e) => f(e.payload));
 export const onGuardHit = (f: (r: ScanResult) => void): Promise<UnlistenFn> => listen<ScanResult>("guard-hit", (e) => f(e.payload));
 export const onGuardStatus = (f: (s: GuardStatus) => void): Promise<UnlistenFn> => listen<GuardStatus>("guard-status", (e) => f(e.payload));
+export interface GuardBlocked { name: string; place: string }
+export const onGuardBlocked = (f: (b: GuardBlocked) => void): Promise<UnlistenFn> => listen<GuardBlocked>("guard-blocked", (e) => f(e.payload));
 export const onGuardUsb = (f: (u: GuardUsb) => void): Promise<UnlistenFn> => listen<GuardUsb>("guard-usb", (e) => f(e.payload));
 export const onDropped = (f: (paths: string[]) => void): Promise<UnlistenFn> => listen<string[]>("dropped", (e) => f(e.payload));

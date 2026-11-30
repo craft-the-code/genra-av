@@ -342,5 +342,6 @@
   "stats.cleaned.sub": "hoàn tác được {days} ngày",
   "stats.cleaned.none": "chưa có gì cần dọn",
   "health.summary.fix": "Xem {n} việc nên sửa",
-  "health.summary.more": "Xem máy của bạn"
+  "health.summary.more": "Xem máy của bạn",
+  "guard.blocked": "Genra đã chặn {name} từ {place}: tệp được cách ly, lấy lại được trong 30 ngày ở Lịch sử & hoàn tác."
 }

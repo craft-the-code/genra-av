@@ -155,6 +155,30 @@ fn is_hit(r: &ScanResult) -> bool {
     r.report.verdict.is_some_and(|v| v >= Severity::Suspicious)
 }
 
+/// The notification for a file the guard moved aside itself (mock 7: "Đã chặn").
+fn blocked_notification(lang: &str, name: &str, place: &str) -> (String, String) {
+    if lang == "en" {
+        ("Genra AV blocked malware".into(), format!("{name} from {place} was moved to quarantine. You can restore it for 30 days."))
+    } else {
+        ("Genra AV đã chặn mã độc".into(), format!("{name} từ {place} đã được cách ly, lấy lại được trong 30 ngày."))
+    }
+}
+
+/// The guard moves a find aside itself only when the pack is sure: a malware finding marked for
+/// quarantine (a rule, a built-in check or a trusted hash; never an untrusted list alone), after
+/// the signed-program rail. Office documents are left in place, since "Dọn sạch giúp tôi"
+/// cleans them and keeps the data; the user is told instead.
+fn should_block(hit: &ScanResult) -> bool {
+    hit.report.should_quarantine() && !genra_av_machine::repair::is_office_document(Path::new(&hit.path))
+}
+
+/// What the window hears when the guard moved a file aside.
+#[derive(Clone, Serialize)]
+struct Blocked {
+    name: String,
+    place: String,
+}
+
 /// The notification text, in the window's language.
 fn notification(lang: &str, hit: &ScanResult, place: &str) -> (String, String) {
     let malware = hit.report.verdict == Some(Severity::Malware) && !hit.hash_only;
@@ -197,6 +221,25 @@ struct UsbScan {
 fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&str) -> String) {
     let st = app.state::<crate::AppState>();
     st.allow(Path::new(&hit.path));
+    if should_block(&hit) {
+        let rules = st.rules();
+        match crate::repair::quarantine_file(&st.data, &rules, Path::new(&hit.path)) {
+            Ok(item) => {
+                let name = crate::record_quarantine(&st, &item);
+                let lang = st.lang();
+                let place = place(&lang);
+                if told.first(&hit.path, &hit.report.sha256, Instant::now()) {
+                    let (title, body) = blocked_notification(&lang, &name, &place);
+                    use tauri_plugin_notification::NotificationExt;
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
+                let _ = app.emit("guard-blocked", Blocked { name, place });
+                return;
+            }
+            // A file that cannot be moved (locked, gone) falls through to being reported.
+            Err(e) => eprintln!("guard: could not quarantine {}: {e:?}", hit.path),
+        }
+    }
     if !told.first(&hit.path, &hit.report.sha256, Instant::now()) {
         return;
     }
@@ -382,6 +425,39 @@ mod tests {
         assert!(s.ready(t0 + Duration::from_secs(2)).is_empty(), "a new event restarts the wait");
         assert_eq!(s.ready(t0 + Duration::from_secs(3)), vec![PathBuf::from("a.xls")]);
         assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn blocked_notification_names_file_and_place() {
+        let (title, body) = blocked_notification("vi", "setup.exe", "Zalo");
+        assert!(title.contains("chặn"));
+        assert!(body.contains("setup.exe") && body.contains("Zalo") && body.contains("30 ngày"));
+        let (title, body) = blocked_notification("en", "setup.exe", "Downloads");
+        assert!(title.contains("blocked") && body.contains("Downloads"));
+    }
+
+    #[test]
+    fn blocks_only_sure_finds_that_are_not_office_documents() {
+        let hit = |name: &str, auto: bool| {
+            let mut report = genra_av_core::scan_named(name, b"plain text", None, None);
+            report.findings.push(genra_av_core::Finding {
+                rule: "test.rule".into(),
+                family: "test".into(),
+                severity: Severity::Malware,
+                message_vi: String::new(),
+                message_en: None,
+                auto_quarantine: auto,
+            });
+            report.verdict = Some(Severity::Malware);
+            ScanResult { name: name.into(), path: format!("/tmp/{name}"), size: 10, hash_only: false, report }
+        };
+        assert!(should_block(&hit("setup.exe", true)));
+        assert!(should_block(&hit("invoice.js", true)));
+        // An untrusted list or a rule not marked for quarantine only reports.
+        assert!(!should_block(&hit("setup.exe", false)));
+        // Office documents are cleaned by the user's press, keeping the data.
+        assert!(!should_block(&hit("Bieu_tong_hop.xls", true)));
+        assert!(!should_block(&hit("Bao_cao.docm", true)));
     }
 
     #[test]

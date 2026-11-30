@@ -342,5 +342,6 @@
   "stats.cleaned.sub": "undo for {days} more days",
   "stats.cleaned.none": "nothing to clean yet",
   "health.summary.fix": "See {n} things to fix",
-  "health.summary.more": "See your computer"
+  "health.summary.more": "See your computer",
+  "guard.blocked": "Genra blocked {name} from {place}: it is in quarantine, and you can restore it for 30 days from the history."
 }

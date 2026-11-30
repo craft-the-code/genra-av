@@ -400,6 +400,12 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
     let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p))
         .await
         .map_err(|e| failure("other", e))??;
+    let name = record_quarantine(&st, &item);
+    Ok(Quarantined { id: item.id, name })
+}
+
+/// Keeps a quarantined file in the history with its "Lấy lại"; returns the file's name.
+pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item) -> String {
     let name = util::file_name(&item.original_path);
     st.record(Entry {
         id: util::new_id(),
@@ -417,7 +423,7 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
         folders: 0,
         items: Vec::new(),
     });
-    Ok(Quarantined { id: item.id, name })
+    name
 }
 
 /// "Hoàn tác" / "Lấy lại": one press, for a whole journal group or a quarantined file.
