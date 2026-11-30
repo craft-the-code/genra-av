@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### Added
 - Threat screen shows the computed repair plan before the press (`plan_repair`): the same planner
   "Dọn sạch giúp tôi" runs, read-only, listing every file it cleans, process it stops and startup

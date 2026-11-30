@@ -4,13 +4,15 @@ Where Genra AV stands and what comes next. Dates are when a version shipped; pla
 Goal (strategy.md): catch 80–90 % of what the big suites catch for the threats Vietnamese offices and
 families actually receive, while staying light and asking the user as little as possible.
 
-## Shipped (pre-releases, 26/11/2026)
+## Shipped (pre-releases)
 
 | Version | What it brought |
 |---|---|
 | 0.1.0 | Engine (OLE2/OOXML, VBA extraction, signed rule packs, hash lists), "Dọn sạch giúp tôi" with undo (file + XLSTART + Office macro setting), quick scan with cache, quarantine, "Máy của bạn" (health, startup items), app updates, installers for Windows/macOS/Linux |
 | 0.1.1 | "Tệp tìm thấy": every file a scan found, one press from its result, kept across restarts |
 | 0.1.2 | "Quét tuỳ chọn" (whole computer, or several folders), Stop on every scan, Pictures/Videos/OneDrive in the quick scan |
+| 0.2.0 (27/11) | ADR 0004 steps 1b–4: graded hash reputation, archives/scripts/shortcuts, USB worm clean-up, machine disinfection, YARA rules, Defender second opinion; Windows install guide |
+| 0.3.0 (30/11) | Repair plan before the press, "Soạn lời nhắn", Explorer right-click, "Canh gác" (Downloads, Zalo, USB), tray and "Mở cùng máy" |
 
 ## 1.0: first official release
 
@@ -41,15 +43,19 @@ Catch and clean the common malware people get, not only Office macros, while sta
 - [x] 4. Windows Defender as a second opinion on suspicious files (programs, scripts, shortcuts, images and archives only; malware categories only raise the verdict; signed programs still ask; `scan --defender` and the report's Defender column measure it).
 - [ ] 5. Online lookup by hash prefix (k-anonymity), with the privacy policy change.
 
-## Next (0.2–0.3): reach and fewer steps
+## Shipped in 0.3 (reach and fewer steps)
 
-- Folder guard: watch Downloads, Zalo and USB sticks live, scan on arrival, notify only when something
-  is found (J1, J8 in usability-audit.md). Today "Canh gác" is shown as "sắp có".
-- Explorer / Finder context menu "Kiểm tra bằng Genra AV" (J1: one action).
-- Hidden folders on USB sticks (worms hide copies there).
-- Scanner findings for Excel 4.0 (XLM) macro sheets and remote templates in .docx.
-- "Soạn lời nhắn": a ready message to tell the sender their file is infected (mock 5).
-- Threat screen shows the computed repair plan before the press.
+#31 to #36, merged 28/11 after an independent review. #37 (URLhaus/ThreatFox hashes) and #38 (online
+lookup, switched off) stay open for the next version.
+
+- [x] Folder guard: Downloads, Zalo and USB sticks watched while Genra runs, notify only on a find (#35);
+      tray, close-to-tray and "Mở cùng máy" (#36). Not yet: the separate `genra-guard` process of
+      ADR 0003, moving malware aside automatically from the guard.
+- [x] Explorer context menu "Kiểm tra bằng Genra AV", one running Genra (#34). Not yet: the Windows 11
+      top-level menu (needs a signed sparse package), macOS Finder.
+- [x] "Soạn lời nhắn" (#33); repair plan before the press (#32); dependencies (#31).
+- Review follow-ups: a mounted macOS disk image counts as a USB drive; an MSI uninstall leaves the
+  per-user Explorer entry and login item behind (NSIS removes the Explorer entry).
 
 ## Later
 
