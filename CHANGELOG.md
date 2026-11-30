@@ -5,7 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-11-30
+## [0.3.1] - 2026-11-30
+
+The v0.3.0 tag never became a release: its Windows and Linux builds failed. 0.3.1 is 0.3.0 with
+that fix.
 
 ### Added
 - Threat screen shows the computed repair plan before the press (`plan_repair`): the same planner
@@ -37,6 +40,9 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - Dependencies brought up to date: cfb 0.16, getrandom 0.4, windows-sys 0.61, sha2 0.11 and
   ed25519-dalek 3 (rule pack signatures unchanged), with the latest patch releases elsewhere; vite 8.4;
   backend on TypeScript 7 and the current wrangler.
+
+### Fixed
+- Windows and Linux builds: the macOS-only autostart launcher setting is applied on macOS only (#41).
 
 ## [0.2.0] - 2026-11-27
 
