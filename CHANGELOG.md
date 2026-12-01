@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 - "Tổng quan" (mock 2): three numbers under the band, files the last finished scan checked, files
   quarantined in the last 7 days, repairs still undoable (with the days left on the oldest), and a
