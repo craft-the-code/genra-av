@@ -13,6 +13,7 @@ families actually receive, while staying light and asking the user as little as 
 | 0.1.2 | "Quét tuỳ chọn" (whole computer, or several folders), Stop on every scan, Pictures/Videos/OneDrive in the quick scan |
 | 0.2.0 (27/11) | ADR 0004 steps 1b–4: graded hash reputation, archives/scripts/shortcuts, USB worm clean-up, machine disinfection, YARA rules, Defender second opinion; Windows install guide |
 | 0.3.1 (30/11; 0.3.0 tag never published) | Repair plan before the press, "Soạn lời nhắn", Explorer right-click, "Canh gác" (Downloads, Zalo, USB), tray and "Mở cùng máy" |
+| 0.4.0 (01/12) | "Tổng quan" numbers and health card, red dot on "Máy của bạn" (mocks 1–2); the guard quarantines sure, non-Office malware itself (mock 7) |
 
 ## 1.0: first official release
 

@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "genra-av"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "genra-av-app"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "genra-av-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "boreal",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "genra-av-machine"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "cfb 0.16.0",
