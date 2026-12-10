@@ -47,3 +47,32 @@ jobs:
       - name: Pack scripts (standard library tests)
         shell: bash
         run: $(command -v python3 || command -v python) -m unittest discover -s scripts -p "test_*.py"
+
+  # The release builds the installers only from a tag, so a broken WiX fragment or NSIS hook used to
+  # show up as a failed release (v0.3.0). Unsigned, no updater artefacts, nothing uploaded: this only
+  # proves `tauri build` still makes both Windows installers, on pull requests that touch them.
+  windows-installers:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Did this pull request touch the installers?
+        id: touched
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          if git diff --name-only "$BASE" HEAD | grep -qE '^app/src-tauri/(windows/|tauri[^/]*\.conf\.json$|Cargo\.toml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the NSIS and MSI installers
+        if: steps.touched.outputs.run == 'true'
+        working-directory: app
+        shell: bash
+        run: |
+          npm ci
+          npx tauri build --ci --config src-tauri/tauri.release.conf.json --bundles nsis,msi
