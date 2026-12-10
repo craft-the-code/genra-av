@@ -1,5 +1,6 @@
 # Builds and signs the rule pack every 6 hours and publishes it on the rolling `rules-latest`
 # release. Known-bad hashes accumulate: each run merges abuse.ch MalwareBazaar's recent export
+# (plus URLhaus payloads and ThreatFox SHA-256 IOCs, untrusted like the rest)
 # into the list of the previous signed pack. See ADR 0002.
 #
 # Two jobs, so the signing key never meets cargo or any third-party code:
@@ -102,6 +103,23 @@ jobs:
           echo "recent: $(wc -l < recent.txt) hashes"
           test -s recent.txt
 
+      # URLhaus payloads (named family only) and ThreatFox SHA-256 IOCs (confidence >= 75): more
+      # recent hashes for the untrusted list, never graded or trusted (ADR 0004, layer 1). Optional:
+      # a feed that fails this run is skipped with a warning, MalwareBazaar alone still builds.
+      - name: URLhaus and ThreatFox payload hashes
+        env:
+          ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
+        run: |
+          : > extra.txt
+          for feed in urlhaus threatfox; do
+            if python3 scripts/abusech_feeds.py "$feed" "$feed.txt"; then
+              cat "$feed.txt" >> extra.txt
+            else
+              echo "::warning::$feed feed skipped this run"
+            fi
+          done
+          echo "extra: $(sort -u extra.txt | wc -l) hashes"
+
       - name: Grade (families, other engines, 48 hours)
         env:
           ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
@@ -122,7 +140,7 @@ jobs:
 
       - name: Merge and build the unsigned pack
         run: |
-          sort -u prev.txt recent.txt > merged.txt
+          sort -u prev.txt recent.txt extra.txt > merged.txt
           prev=$(wc -l < prev.txt)
           total=$(wc -l < merged.txt)
           echo "total: $total hashes (previous $prev)"
