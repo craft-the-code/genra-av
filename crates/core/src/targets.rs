@@ -214,12 +214,20 @@ fn macos_is_removable(volume: &Path) -> bool {
 }
 
 /// Reads `diskutil info` text: a volume counts as removable when it is external, removable media
-/// or ejectable. Internal fixed volumes (Recovery, Preboot, a second internal disk) do not.
+/// or ejectable. Internal fixed volumes (Recovery, Preboot, a second internal disk) do not, and
+/// neither does a mounted disk image (`Protocol: Disk Image`): macOS reports a `.dmg` as external
+/// and removable, but it is a file the user opened, often an installer, not a stick plugged in.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn diskutil_says_removable(info: &str) -> bool {
-    info.lines().any(|line| {
-        let Some((key, value)) = line.split_once(':') else { return false };
-        let (key, value) = (key.trim(), value.trim());
+    let fields: Vec<(&str, &str)> = info
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .collect();
+    if fields.iter().any(|&(k, v)| k == "Protocol" && v == "Disk Image") {
+        return false;
+    }
+    fields.iter().any(|&(key, value)| {
         (key == "Device Location" && value == "External")
             || (key == "Removable Media" && value == "Removable")
             || (key == "Ejectable" && value == "Yes")
@@ -260,6 +268,9 @@ mod tests {
         assert!(diskutil_says_removable(stick));
         assert!(diskutil_says_removable(card));
         assert!(!diskutil_says_removable(""));
+        // A mounted .dmg, as diskutil printed it on macOS 27.
+        let dmg = "   Protocol:                  Disk Image\n   Device Location:           External\n   Removable Media:           Removable\n";
+        assert!(!diskutil_says_removable(dmg));
     }
 
     #[test]

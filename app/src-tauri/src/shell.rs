@@ -1,7 +1,7 @@
 //! "Kiểm tra bằng Genra AV" in the Explorer right-click menu (J1: one action for a file received
 //! on Zalo). Windows only, per user: `HKCU\Software\Classes\*\shell\GenraAV`, written by the app
 //! itself (no admin rights, so the per-user NSIS install and the MSI both get it) and removed by
-//! the NSIS uninstaller (`windows/hooks.nsh`) or by switching it off in Cài đặt. The command
+//! either uninstaller (NSIS `windows/hooks.nsh`, MSI `windows/cleanup.wxs`) or by switching it off in Cài đặt. The command
 //! starts Genra with the file; a Genra already running takes the file instead (single instance).
 
 /// The verb's key name under `*\shell`. Never change it: the uninstaller deletes this name.
