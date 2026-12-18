@@ -16,6 +16,13 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
+### Fixed
+- A mounted macOS disk image (a `.dmg`, often an installer) no longer counts as a USB drive for the
+  folder guard and the quick scan: `diskutil` reports it as external and removable, `Protocol: Disk Image` now rules it out.
+- Uninstalling removes what Genra wrote for the user: the MSI now removes the Explorer entry
+  (`windows/cleanup.wxs`), and both installers remove the "Mở cùng máy" login item on a real
+  uninstall (not during an update, which would switch it off for good).
+
 ## [0.4.0] - 2026-12-01
 
 ### Added

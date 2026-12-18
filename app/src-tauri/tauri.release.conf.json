@@ -22,7 +22,9 @@
         "installerHooks": "windows/hooks.nsh"
       },
       "wix": {
-        "upgradeCode": "58b030d2-d1c7-507b-9dcb-fa4f08cbc6fe"
+        "upgradeCode": "58b030d2-d1c7-507b-9dcb-fa4f08cbc6fe",
+        "fragmentPaths": ["windows/cleanup.wxs"],
+        "componentRefs": ["GenraUserCleanup"]
       }
     }
   },

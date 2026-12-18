@@ -36,13 +36,17 @@ Catch and clean the common malware people get, not only Office macros, while sta
 - [x] Excel 4.0 macros, remote templates, hidden folders on USB sticks (PR #20).
 - [x] 1a. Measurement harness: weekly report, first run 27/11: 570 recent samples, 43 % caught
       (13 % without hash lists), 3 % rated malware; 0 false positives on 21 713 clean files.
-- [ ] 1b. Graded hash reputation: trusted families quarantine, re-checked at signing, signed-file rail.
+- [x] 1b. Graded hash reputation: trusted families quarantine, re-checked at signing, signed-file rail
+      (#24). URLhaus and ThreatFox payload hashes join the untrusted list (#37); the `rule-pack.yml`
+      step that runs them waits on a push over SSH (`ci/abusech-feeds-step`).
 - [x] 2. Inside archives; scripts, shortcuts, double extensions (#25); USB worm clean-up that
       unhides the real folders (#26).
 - [x] 2b. Disinfection on the machine: stop the running threat, switch off what starts it (Run, Startup folder, scheduled tasks), lift Task Manager / Registry Editor / Folder Options locks. Defender exclusions need admin rights: open, waits for a decision on an elevated helper.
 - [x] 3. YARA rules for families (boreal engine; ~3 100 rules from licensed sets, rebuilt and re-checked at signing; all suspicious until the clean corpus clears a rule).
 - [x] 4. Windows Defender as a second opinion on suspicious files (programs, scripts, shortcuts, images and archives only; malware categories only raise the verdict; signed programs still ask; `scan --defender` and the report's Defender column measure it).
-- [ ] 5. Online lookup by hash prefix (k-anonymity), with the privacy policy change.
+- [ ] 5. Online lookup by hash prefix (k-anonymity), with the privacy policy change. Built and
+      merged switched off (#38, `lookup::AVAILABLE = false`); going live waits on the lawyer-reviewed
+      policy text (`docs/legal/online-lookup.md`).
 
 ## Shipped in 0.3 (reach and fewer steps)
 
@@ -55,8 +59,8 @@ lookup, switched off) stay open for the next version.
 - [x] Explorer context menu "Kiểm tra bằng Genra AV", one running Genra (#34). Not yet: the Windows 11
       top-level menu (needs a signed sparse package), macOS Finder.
 - [x] "Soạn lời nhắn" (#33); repair plan before the press (#32); dependencies (#31).
-- Review follow-ups: a mounted macOS disk image counts as a USB drive; an MSI uninstall leaves the
-  per-user Explorer entry and login item behind (NSIS removes the Explorer entry).
+- Review follow-ups, fixed on main after 0.4.0: a mounted macOS disk image no longer counts as a USB drive;
+  both uninstallers remove the Explorer entry and, on a real uninstall, the login item.
 
 ## Later
 

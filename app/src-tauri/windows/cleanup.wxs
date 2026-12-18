@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Genra AV MSI clean-up (tauri.release.conf.json, bundle.windows.wix.fragmentPaths and
+     componentRefs). The app writes two per-user entries itself, so the MSI does not know them:
+     the Explorer menu verb (src/shell.rs) and the "Mở cùng máy" login item (tauri-plugin-autostart,
+     value "Genra AV" under Run, plus Task Manager's StartupApproved copy). The NSIS uninstaller
+     removes the same entries in windows/hooks.nsh.
+
+     - The Explorer verb goes with the component, also during an upgrade: the app writes it again at
+       every start.
+     - The login item goes only on a real uninstall. The app sets it once (settings.autostart_applied),
+       so deleting it while an upgrade removes the old version would switch "Mở cùng máy" off for good.
+     Both act on the HKCU of the user who uninstalls. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="TARGETDIR">
+      <Component Id="GenraUserCleanup" Guid="3f6b2a52-6c1e-4d8a-9b57-0c8e3e4d2a91">
+        <RegistryKey Root="HKCU" Key="Software\Genra AV" Action="createAndRemoveOnUninstall">
+          <RegistryValue Type="integer" Name="InstalledByMsi" Value="1" KeyPath="yes" />
+        </RegistryKey>
+        <RemoveRegistryKey Root="HKCU" Key="Software\Classes\*\shell\GenraAV" Action="removeOnUninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <SetProperty Id="GenraRemoveLoginItem" Sequence="execute" Before="GenraRemoveLoginItem"
+      Value="&quot;[SystemFolder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v &quot;Genra AV&quot; /f" />
+    <SetProperty Id="GenraRemoveStartupApproved" Sequence="execute" Before="GenraRemoveStartupApproved"
+      Value="&quot;[SystemFolder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run&quot; /v &quot;Genra AV&quot; /f" />
+    <!-- WixQuietExec (WixUtilExtension, which Tauri links for fragments) runs reg.exe without a
+         console window. Deferred actions read their command from the property named like them;
+         Impersonate keeps the user's own HKCU. A value that is not there is not an error. -->
+    <CustomAction Id="GenraRemoveLoginItem" BinaryKey="WixCA" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="GenraRemoveStartupApproved" BinaryKey="WixCA" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="GenraRemoveLoginItem" After="InstallInitialize">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="GenraRemoveStartupApproved" After="GenraRemoveLoginItem">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
