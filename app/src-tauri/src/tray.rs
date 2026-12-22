@@ -59,7 +59,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         });
     // The menu bar wants a black template image that macOS tints; elsewhere the app icon.
     if cfg!(target_os = "macos") {
-        b = b.icon(tauri::include_image!("icons/tray-template.png")).icon_as_template(true);
+        b = b.icon_templated(tauri::include_image!("icons/tray-template.png"));
     } else if let Some(i) = app.default_window_icon() {
         b = b.icon(i.clone());
     }
