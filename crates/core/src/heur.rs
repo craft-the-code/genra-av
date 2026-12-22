@@ -153,7 +153,8 @@ pub fn script_shape_findings(name: &str, bytes: &[u8]) -> Vec<Finding> {
 
     // Windows Script Host code assembled from character codes or one huge string before it runs.
     // In JavaScript, getObject and createObject are ordinary method names (storage clients, Babel).
-    let host_objects = any(&["activexobject", "wscript."]) || (ext != "js" && any(&["getobject(", "createobject("]));
+    // Linters and compilers list ActiveXObject among the known globals without ever calling it.
+    let host_objects = any(&["activexobject(", "activexobject\"]", "activexobject']", "wscript."]) || (ext != "js" && any(&["getobject(", "createobject("]));
     // Office macros and admin scripts write quotes, tabs and line breaks as Chr(34), Chr(9), Chr(13):
     // only other characters count as spelled-out code.
     let chars = text.match_indices("chr(").chain(text.match_indices("chrw(")).filter(|&(i, m)| {
