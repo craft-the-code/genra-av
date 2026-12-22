@@ -71,7 +71,7 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 3;
+pub const ENGINE: u32 = 4;
 
 /// Most entries looked at inside one plain zip, and how deep archives inside archives are opened.
 const ZIP_ENTRIES: usize = 2_000;
