@@ -685,20 +685,20 @@ mod imp {
             }
         }
         let schtasks = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32\\schtasks.exe")).filter(|p| tasks && p.is_file());
-        if let Some(exe) = schtasks {
-            if let Ok(o) = proc::run(&exe.to_string_lossy(), &["/query", "/fo", "csv", "/v"], Duration::from_secs(30)) {
-                for t in parse_schtasks_csv(&o.stdout) {
-                    out.push(Raw {
-                        id: format!("task:{}", t.name),
-                        name: t.name.trim_start_matches('\\').to_string(),
-                        location: "Task Scheduler".into(),
-                        target: command_target(&t.command, env),
-                        command: t.command,
-                        scope: ItemScope::System,
-                        handle: Handle::Task { name: t.name.clone() },
-                        xlstart: false,
-                    });
-                }
+        if let Some(exe) = schtasks
+            && let Ok(o) = proc::run(&exe.to_string_lossy(), &["/query", "/fo", "csv", "/v"], Duration::from_secs(30))
+        {
+            for t in parse_schtasks_csv(&o.stdout) {
+                out.push(Raw {
+                    id: format!("task:{}", t.name),
+                    name: t.name.trim_start_matches('\\').to_string(),
+                    location: "Task Scheduler".into(),
+                    target: command_target(&t.command, env),
+                    command: t.command,
+                    scope: ItemScope::System,
+                    handle: Handle::Task { name: t.name.clone() },
+                    xlstart: false,
+                });
             }
         }
         out

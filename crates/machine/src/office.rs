@@ -150,19 +150,24 @@ mod imp {
     }
 
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let found = &mut *(lparam as *mut Found);
+        // SAFETY: `main_windows` passes a pointer to its own `Found`, alive for the whole
+        // EnumWindows call and used by nobody else meanwhile.
+        let found = unsafe { &mut *(lparam as *mut Found) };
         let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if !found.pids.contains(&pid) || IsWindowVisible(hwnd) == 0 {
+        // SAFETY: `hwnd` comes from EnumWindows; `pid` outlives the call.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if !found.pids.contains(&pid) || unsafe { IsWindowVisible(hwnd) } == 0 {
             return 1;
         }
         let mut class = [0u16; 64];
-        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        // SAFETY: the buffer and its length match.
+        let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
         if String::from_utf16_lossy(&class[..n.max(0) as usize]) != "XLMAIN" {
             return 1;
         }
         let mut title = [0u16; 512];
-        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        // SAFETY: the buffer and its length match.
+        let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
         found.windows.push((hwnd, String::from_utf16_lossy(&title[..n.max(0) as usize])));
         1
     }

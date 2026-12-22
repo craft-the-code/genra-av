@@ -9,6 +9,8 @@ const MAX_SECTIONS: usize = 96;
 const MAX_DLLS: usize = 256;
 const MAX_FUNCTIONS: usize = 4096;
 const MAX_NAME: usize = 256;
+/// Most section bytes measured for entropy per file: ninety sections may all claim the whole file.
+const MAX_ENTROPY_BYTES: usize = 256 * 1024 * 1024;
 
 /// Imports worth naming in a report: process injection, keyboard hooks, downloads, privilege
 /// changes. Lower case, without the A/W suffix.
@@ -175,7 +177,7 @@ struct Raw {
 fn rva_to_offset(raws: &[Raw], rva: u32) -> Option<usize> {
     raws.iter().find_map(|s| {
         let span = s.vsize.max(s.size);
-        (rva >= s.va && rva - s.va < span && rva - s.va < s.size).then(|| (s.ptr + (rva - s.va)) as usize)
+        (rva >= s.va && rva - s.va < span && rva - s.va < s.size).then(|| s.ptr as usize + (rva - s.va) as usize)
     })
 }
 
@@ -234,6 +236,7 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
     let mut exec_bytes = 0u64;
     let mut packed_bytes = 0u64;
     let mut end_of_sections = 0u64;
+    let mut measured = 0usize;
     for i in 0..n_sections.min(MAX_SECTIONS) {
         let h = table + i * 40;
         let Some(name_bytes) = b.get(h..h + 8) else { break };
@@ -245,6 +248,8 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
         };
         let start = (ptr as usize).min(b.len());
         let data = &b[start..start.saturating_add(size as usize).min(b.len())];
+        let data = &data[..data.len().min(MAX_ENTROPY_BYTES - measured)];
+        measured += data.len();
         let e = entropy(data);
         let exec = flags & 0x2000_0000 != 0 || flags & 0x0000_0020 != 0;
         let write = flags & 0x8000_0000 != 0;
@@ -505,6 +510,12 @@ pub(crate) mod tests {
             b[i] ^= 0xff;
             let _ = parse(&b);
         }
+        // A section whose raw data starts near 4 GB, with the import table inside it.
+        let mut b = good.clone();
+        let idata = 0x80 + 4 + 20 + 224 + 40;
+        b[idata + 20..idata + 24].copy_from_slice(&u32::MAX.to_le_bytes());
+        b[0x80 + 24 + 96 + 8] = b[0x80 + 24 + 96 + 8].wrapping_add(8);
+        let _ = parse(&b);
         // Section count and import list far beyond the caps.
         let mut b = good.clone();
         b[0x86..0x88].copy_from_slice(&u16::MAX.to_le_bytes());

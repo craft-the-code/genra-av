@@ -10,6 +10,8 @@ use std::io::Read;
 /// Most bytes of decompressed object streams read per file.
 const INFLATE_BUDGET: usize = 32 * 1024 * 1024;
 const MAX_OBJSTM: usize = 256;
+/// Most places looked at for an object stream: "/ObjStm" with no stream after it costs a search.
+const MAX_OBJSTM_TRIES: usize = 20_000;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Keys {
@@ -31,7 +33,7 @@ pub struct Keys {
     pub encrypt: u32,
     /// Names written with `#xx` escapes: readers accept them, honest writers never need them.
     pub escaped_names: u32,
-    /// Distinct program-like targets named in /F, /URI or /Launch strings (.exe, .js, .hta, ...).
+    /// Distinct program names in /F and /UF strings: launched or attached (.exe, .js, .hta, ...).
     pub program_targets: u32,
 }
 
@@ -108,13 +110,20 @@ fn count_names(b: &[u8], k: &mut Keys) {
     }
 }
 
+/// Distinct program-like names in `/F` and `/UF` strings (what Launch starts, what a file
+/// specification attaches). Only those keys: page text and web addresses are strings too.
 fn program_targets(b: &[u8]) -> u32 {
-    let text: String = b.iter().map(|&c| (c as char).to_ascii_lowercase()).collect();
     let mut found = std::collections::HashSet::new();
-    for (i, _) in text.match_indices('(') {
-        let s: String = text[i + 1..].chars().take(300).take_while(|&c| c != ')').collect();
-        if PROGRAM_EXT.iter().any(|e| s.trim_end().ends_with(e)) {
-            found.insert(s);
+    for close in memchr::memchr_iter(b')', b) {
+        // The extension is checked first, so the search for the string's start is rarely needed.
+        let tail = b[close.saturating_sub(300)..close].trim_ascii_end();
+        if !PROGRAM_EXT.iter().any(|e| tail.len() >= e.len() && tail[tail.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes())) {
+            continue;
+        }
+        let Some(open) = memchr::memrchr(b'(', tail) else { continue };
+        let key = tail[..open].trim_ascii_end();
+        if (key.ends_with(b"/F") || key.ends_with(b"/UF")) && memchr::memmem::find(&tail[open..], b"://").is_none() {
+            found.insert(tail[open + 1..].to_ascii_lowercase());
         }
         if found.len() >= 64 {
             break;
@@ -128,7 +137,10 @@ fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut budget = INFLATE_BUDGET;
     let mut i = 0;
-    while out.len() < MAX_OBJSTM {
+    for _ in 0..MAX_OBJSTM_TRIES {
+        if out.len() >= MAX_OBJSTM {
+            break;
+        }
         let Some(p) = memchr::memmem::find(&b[i..], b"/ObjStm") else { break };
         let at = i + p;
         i = at + 7;
@@ -193,6 +205,18 @@ pub(crate) mod tests {
         assert_eq!((k.open_action, k.javascript, k.js, k.launch, k.escaped_names, k.obj_streams), (1, 2, 1, 1, 1, 1));
         assert_eq!(k.program_targets, 1);
         assert_eq!(k.pages, 1);
+    }
+
+    #[test]
+    fn program_targets_are_files_not_text_or_links() {
+        let n = |b: &[u8]| program_targets(b);
+        assert_eq!(n(b"<</F(a.exe)>> <</UF (B.JS )>> <</F(a.EXE)>>"), 2);
+        assert_eq!(n(b"BT (run setup.exe) Tj ET <</S/URI/URI(https://example.org/app.js)>> <</F(https://example.org/a.exe)>>"), 0);
+        // A file of nothing but brackets must cost one pass, not one search per bracket.
+        let t = std::time::Instant::now();
+        n(&b"(".repeat(20 << 20));
+        n(&b")".repeat(1 << 20));
+        assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
     }
 
     #[test]

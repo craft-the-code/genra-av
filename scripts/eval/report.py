@@ -9,7 +9,10 @@ Three rates, most honest first (docs/roadmap.md, "Detection stream"):
 1. **Time-split**: of the samples MalwareBazaar first saw *after* the rule pack was built, how many
    were caught by anything. A hash list only counts here when it was genuinely ahead (a sample
    another feed listed before MalwareBazaar had it). This is the rate the 80 % target means.
-2. **Rules and heuristics alone**: every sample, caught by something other than a hash list.
+2. **Rules and heuristics alone**: every sample, caught by something other than a hash list. The
+   checks are designed from earlier reports' misses, so the same rate is also given on samples first
+   seen after the engine's commit: those cannot have shaped it. A rate measured on the samples a
+   check was designed from is not evidence that the check works.
 3. **With hash lists**: every sample, caught by anything. An upper bound: the lists are built from
    MalwareBazaar, the same source as the samples.
 
@@ -31,7 +34,7 @@ import datetime
 import json
 import os
 
-COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught")
+COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught", "unseen", "unseen_no_hash")
 
 
 def rows(path: str):
@@ -55,13 +58,13 @@ def when(s: str) -> datetime.datetime | None:
         return None
 
 
-def load_manifest(path: str) -> tuple[list[dict], str]:
+def load_manifest(path: str) -> tuple[list[dict], str, str]:
     """The manifest is a plain list before 22/12/2026, an object with the pack's time since."""
     with open(path, encoding="utf-8") as f:
         m = json.load(f)
     if isinstance(m, list):
-        return m, ""
-    return m.get("samples", []), m.get("pack_published", "")
+        return m, "", ""
+    return m.get("samples", []), m.get("pack_published", ""), m.get("engine_committed", "")
 
 
 def shape(facts: dict | None) -> str:
@@ -96,8 +99,8 @@ def shape(facts: dict | None) -> str:
 
 
 def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
-    samples, published = load_manifest(manifest_path)
-    pack_time = when(published)
+    samples, published, committed = load_manifest(manifest_path)
+    pack_time, engine_time = when(published), when(committed)
     info = {m["sha256"]: m for m in samples}
     # Denominators come from what was downloaded, not from what got scanned: a sample that failed
     # to unpack or was too large to read counts as "not scanned", never silently disappears.
@@ -107,6 +110,8 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
         seen = when(m.get("first_seen", ""))
         if pack_time and seen and seen > pack_time:
             by_type[m["type"]]["fresh"] += 1
+        if engine_time and seen and seen > engine_time:
+            by_type[m["type"]]["unseen"] += 1
     missed_families = collections.Counter()
     misses = []
     asked_defender = False
@@ -123,13 +128,15 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
         if not any(f.get("severity") == "malware" for f in found) and any(is_defender(f) and f.get("severity") == "malware" for f in everything):
             s["defender"] += 1
         no_hash = any(not f["rule"].startswith("hash.") for f in found)
+        seen = when(m.get("first_seen", ""))
         if found:
             s["any"] += 1
-            seen = when(m.get("first_seen", ""))
             if pack_time and seen and seen > pack_time:
                 s["fresh_caught"] += 1
         if no_hash:
             s["no_hash"] += 1
+            if engine_time and seen and seen > engine_time:
+                s["unseen_no_hash"] += 1
         if any(f["rule"].startswith("yara.") for f in found):
             s["yara"] += 1
         if any(f.get("severity") == "malware" for f in found):
@@ -147,10 +154,11 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
             })
 
     fp = []
-    clean_n = 0
+    clean_n = pinned_n = 0
     for path in clean:
         for r in rows(path):
             clean_n += 1
+            pinned_n += "/pinned/" in r["path"].replace("\\", "/")
             found = [f["rule"] for f in r.get("findings", []) if serious(f)]
             if found:
                 fp.append((r["path"], found))
@@ -163,7 +171,9 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
         "defender": asked_defender,
         "naming": "sha256.type",
         "pack_published": published,
+        "engine_committed": committed,
         "clean": clean_n,
+        "clean_pinned": pinned_n,
         "false_positives": len(fp),
         "false_positive_files": fp[:200],
         "false_positive_rules": dict(fp_rules),
@@ -189,8 +199,10 @@ def markdown(r: dict, run: str = "") -> str:
     else:
         p("- Time-split rate: not measured (the manifest has no pack time; runs before 22/12/2026).")
     p(f"- **Rules and heuristics alone: {pct(total['no_hash'], total['n'])}** of {total['n']} samples.")
+    if r.get("engine_committed"):
+        p(f"  On samples first seen after this engine was committed ({r['engine_committed']}): **{pct(total['unseen_no_hash'], total['unseen'])}** of {total['unseen']}. The rest may include samples the checks were designed from.")
     p(f"- With hash lists: {pct(total['any'], total['n'])} (upper bound: the lists and the samples both come from MalwareBazaar).")
-    p(f"- False positives: **{r['false_positives']}** of {r['clean']} clean files.\n")
+    p(f"- False positives: **{r['false_positives']}** of {r['clean']} clean files" + (f", {r['clean_pinned']} of them from the pinned public corpus.\n" if r.get("clean_pinned") else " (the pinned public corpus was not among them).\n"))
     asked = r["defender"]
     extra = " Raised to malware by Defender |" if asked else ""
     p("| File type | Samples | Not scanned | First seen after the pack | Caught of those | Caught without hash lists | Caught | By YARA rules | Rated malware |" + extra)

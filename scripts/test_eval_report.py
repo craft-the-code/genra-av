@@ -30,7 +30,7 @@ class Rates(unittest.TestCase):
             {"sha256": "e" * 64, "type": "js", "family": "", "first_seen": "2026-12-22 05:00:00"},
         ]
         with open(os.path.join(d, "manifest.json"), "w") as f:
-            json.dump({"pack_published": "2026-12-22T00:47:05Z", "samples": samples}, f)
+            json.dump({"pack_published": "2026-12-22T00:47:05Z", "engine_committed": "2026-12-21T10:30:00Z", "samples": samples}, f)
         scans = [
             {"path": "/s/exe/a.exe", "sha256": "a" * 64, "findings": [finding("hash.trusted-1", "malware")]},
             {"path": "/s/js/b.js", "sha256": "b" * 64, "findings": [finding("builtin.script_dropper")]},
@@ -40,7 +40,7 @@ class Rates(unittest.TestCase):
         with open(os.path.join(d, "malware.jsonl"), "w") as f:
             f.write("\n".join(json.dumps(s) for s in scans))
         with open(os.path.join(d, "clean.jsonl"), "w") as f:
-            f.write(json.dumps({"path": "C:/ok.exe", "findings": []}) + "\n")
+            f.write(json.dumps({"path": "clean\\office\\pinned\\jq\\ok.exe", "findings": []}) + "\n")
             f.write(json.dumps({"path": "C:/bad.dll", "findings": [finding("yara.Foo@x"), finding("builtin.pe_packed")]}) + "\n")
         self.r = report.build(os.path.join(d, "malware.jsonl"), os.path.join(d, "manifest.json"), [os.path.join(d, "clean.jsonl")])
 
@@ -55,6 +55,15 @@ class Rates(unittest.TestCase):
         t = self.r["total"]
         self.assertEqual((t["n"], t["scanned"], t["no_hash"], t["any"]), (5, 4, 1, 3))
         self.assertEqual(self.r["by_type"]["js"]["n"], 2)
+
+    def test_rules_alone_is_also_given_on_samples_the_engine_cannot_have_seen(self):
+        t = self.r["total"]
+        self.assertEqual((t["unseen"], t["unseen_no_hash"]), (4, 1), "js b is newer than the engine, exe a is not")
+        self.assertIn("**25 %** of 4", report.markdown(self.r))
+
+    def test_the_pinned_corpus_is_counted(self):
+        self.assertEqual((self.r["clean"], self.r["clean_pinned"]), (2, 1))
+        self.assertIn("1 of them from the pinned public corpus", report.markdown(self.r))
 
     def test_misses_carry_a_shape(self):
         shapes = {m["sha256"][0]: (m["shape"], m["hash_only"]) for m in self.r["misses"]}
@@ -80,6 +89,7 @@ class Rates(unittest.TestCase):
         r = report.build(os.path.join(self.tmp.name, "malware.jsonl"), os.path.join(self.tmp.name, "old.json"), [])
         self.assertEqual(r["pack_published"], "")
         self.assertIn("not measured", report.markdown(r))
+        self.assertIn("pinned public corpus was not among them", report.markdown(r))
 
 
 if __name__ == "__main__":
