@@ -56,13 +56,12 @@ fn count_names(b: &[u8], k: &mut Keys) {
             let mut v = Vec::with_capacity(raw.len());
             let mut j = 0;
             while j < raw.len() {
-                if raw[j] == b'#' {
-                    if let Some(h) = raw.get(j + 1..j + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                if raw[j] == b'#'
+                    && let Some(h) = raw.get(j + 1..j + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
                         v.push(h);
                         j += 3;
                         continue;
                     }
-                }
                 v.push(raw[j]);
                 j += 1;
             }

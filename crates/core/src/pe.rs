@@ -279,8 +279,8 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
 
     // Imports.
     let (imp, _) = dir(1);
-    if imp != 0 {
-        if let Some(mut d) = rva_to_offset(&raws, imp) {
+    if imp != 0
+        && let Some(mut d) = rva_to_offset(&raws, imp) {
             let thunk = if is_64 { 8 } else { 4 };
             for _ in 0..MAX_DLLS {
                 let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(b, d), u32_at(b, d + 12), u32_at(b, d + 16)) else { break };
@@ -297,21 +297,19 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
                         let Some(v) = v.filter(|&v| v != 0) else { break };
                         pe.functions += 1;
                         let ordinal = if is_64 { v >> 63 == 1 } else { v >> 31 == 1 };
-                        if !ordinal {
-                            if let Some(f) = rva_to_offset(&raws, (v & 0x7fff_ffff) as u32).and_then(|o| c_string(b, o + 2)) {
+                        if !ordinal
+                            && let Some(f) = rva_to_offset(&raws, (v & 0x7fff_ffff) as u32).and_then(|o| c_string(b, o + 2)) {
                                 let f = base_name(&f);
                                 if NOTABLE.contains(&f.as_str()) && !pe.notable_imports.contains(&f) {
                                     pe.notable_imports.push(f);
                                 }
                             }
-                        }
                         t += thunk;
                     }
                 }
                 d += 20;
             }
         }
-    }
 
     // Version information: a resource of type 16 at the root.
     let (res, _) = dir(2);

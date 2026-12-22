@@ -157,7 +157,7 @@ fn looks_like_text(b: &[u8]) -> bool {
 
 fn text_facts(b: &[u8]) -> Text {
     let t = if b.starts_with(&[0xFF, 0xFE]) {
-        let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = b[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&u)
     } else {
         String::from_utf8_lossy(b).into_owned()

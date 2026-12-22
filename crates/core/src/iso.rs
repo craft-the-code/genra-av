@@ -51,7 +51,7 @@ fn root(b: &[u8]) -> Option<(usize, usize, bool)> {
 
 fn name(raw: &[u8], joliet: bool) -> String {
     let s = if joliet {
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(raw).into_owned()
