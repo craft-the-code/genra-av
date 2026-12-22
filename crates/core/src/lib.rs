@@ -71,7 +71,7 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 3;
+pub const ENGINE: u32 = 4;
 
 /// Most entries looked at inside one plain zip, and how deep archives inside archives are opened.
 const ZIP_ENTRIES: usize = 2_000;
@@ -93,6 +93,13 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
     }
     let mut extra = heur::name_findings(name);
     extra.extend(heur::script_findings(name, bytes));
+    let shapes = heur::script_shape_findings(name, bytes);
+    // One script, one verdict: a shape finding only adds when the older check said nothing.
+    if !extra.iter().any(|f| f.family == "script") {
+        extra.extend(shapes);
+    } else {
+        extra.extend(shapes.into_iter().filter(|f| f.rule == "builtin.script_memory_load" || f.rule == "builtin.script_defender_exclusion"));
+    }
     extra.extend(heur::url_findings(name, bytes));
     extra.extend(heur::lnk_findings(bytes));
     if rtf::is_rtf(bytes) {
