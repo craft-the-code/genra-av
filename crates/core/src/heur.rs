@@ -152,7 +152,8 @@ pub fn script_shape_findings(name: &str, bytes: &[u8]) -> Vec<Finding> {
     }
 
     // Windows Script Host code assembled from character codes or one huge string before it runs.
-    let host_objects = any(&["activexobject", "getobject(", "wscript.", "createobject("]);
+    // In JavaScript, getObject and createObject are ordinary method names (storage clients, Babel).
+    let host_objects = any(&["activexobject", "wscript."]) || (ext != "js" && any(&["getobject(", "createobject("]));
     // Office macros and admin scripts write quotes, tabs and line breaks as Chr(34), Chr(9), Chr(13):
     // only other characters count as spelled-out code.
     let chars = text.match_indices("chr(").chain(text.match_indices("chrw(")).filter(|&(i, m)| {
@@ -552,6 +553,9 @@ Set s = CreateObject("ADODB.Stream") : s.Open : s.Type = 1 : s.Write x.ResponseB
         // An old web library: ActiveXObject for Internet Explorer, a table of escapes, regular expressions.
         let old = format!("window.x = new ActiveXObject('Microsoft.XMLHTTP'); var t = '{}'; re.exec(t);", "\\u00e0".repeat(60));
         assert!(shape_rules("jquery.js", &old).is_empty());
+        // A bundled storage client: getObject is a method here, not Windows Script Host.
+        let client = format!("await bucket.getObject(key); var t = '{}'; re.exec(t);", "\\u00e0".repeat(60));
+        assert!(shape_rules("worker.js", &client).is_empty());
         // Web JavaScript with character codes but no Windows Script Host objects.
         let web = "var s = String.fromCharCode(1)+String.fromCharCode(2)+String.fromCharCode(3)+String.fromCharCode(4)+String.fromCharCode(5); eval(s);";
         assert!(shape_rules("lib.js", web).is_empty());
