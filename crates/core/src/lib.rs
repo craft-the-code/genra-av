@@ -83,7 +83,7 @@ const PROGRAM_EXT: &[&str] = &["exe", "scr", "com", "pif", "cpl", "dll", "js", "
 /// by type, and what is inside a plain zip (each entry scanned the same way, a few levels deep).
 pub fn scan_named(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>) -> Report {
     // One YARA time budget for the file and every archive entry inside it.
-    yara::with_budget(|| scan_named_at(name, bytes, pack, reputation, 0))
+    yara::with_budget(|| extract::with_shared_budget(|| scan_named_at(name, bytes, pack, reputation, 0)))
 }
 
 fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>, depth: usize) -> Report {
@@ -121,6 +121,11 @@ fn zip_findings(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputatio
     let mut out = Vec::new();
     let Ok(entries) = extract::zip_entries(bytes, ZIP_ENTRIES) else { return out };
     for e in entries {
+        // Past the budget nothing more can be unpacked, and "cannot be read" would be said of
+        // documents that are fine.
+        if extract::shared_left() == 0 {
+            break;
+        }
         let ext = e.name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
         if e.encrypted {
             if PROGRAM_EXT.contains(&ext.as_str()) {
