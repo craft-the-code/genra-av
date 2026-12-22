@@ -34,8 +34,11 @@ Kangatang worm with no help (usability-audit.md: 5/5 testers, under 60 s, no que
 Catch and clean the common malware people get, not only Office macros, while staying light.
 
 - [x] Excel 4.0 macros, remote templates, hidden folders on USB sticks (PR #20).
-- [x] 1a. Measurement harness: weekly report, first run 27/11: 570 recent samples, 43 % caught
-      (13 % without hash lists), 3 % rated malware; 0 false positives on 21 713 clean files.
+- [x] 1a. Measurement harness: weekly `detection-report` run. Completed runs on 07/12 and 21/12 (the
+      27/11 to 30/11 and 14/12 runs failed on MalwareBazaar quota and a 502); 21/12: 380 recent
+      samples, 89 % caught with the hash lists, **26 % without them**, 18 % rated malware; 0 false
+      positives on 24 928 clean files. The 89 % is an upper bound: the hash lists and the samples
+      both come from MalwareBazaar.
 - [x] 1b. Graded hash reputation: trusted families quarantine, re-checked at signing, signed-file rail
       (#24). URLhaus and ThreatFox payload hashes join the untrusted list (#37); the `rule-pack.yml`
       step that runs them waits on a push over SSH (`ci/abusech-feeds-step`).
@@ -47,6 +50,48 @@ Catch and clean the common malware people get, not only Office macros, while sta
 - [ ] 5. Online lookup by hash prefix (k-anonymity), with the privacy policy change. Built and
       merged switched off (#38, `lookup::AVAILABLE = false`); going live waits on the lawyer-reviewed
       policy text (`docs/legal/online-lookup.md`).
+
+## Detection stream (from 22/12, towards 0.5.0)
+
+Where it stands: rules, heuristics and YARA alone catch 26 % of recent samples (21/12). Programs,
+libraries and archives (exe, dll, zip, rar, 7z, iso, msi) are near 0 % without a hash match: there is
+no reader for Windows programs, PDF, RAR, 7z or disk images yet. Macro documents and shortcuts do
+better (doc 85 %, docm 75 %, lnk 70 %); docx, xlsx, js, vbs and ps1 sit between 5 and 25 %.
+
+Hoan's calls (22/12):
+- **The 80 % target is time-split**: samples first seen *after* the pack was built, so a hash list
+  only counts when it was genuinely ahead. Rules and heuristics alone are reported beside it.
+- **Malware stays on GitHub runners**: fetched, scanned and deleted there, never on a developer
+  machine or in Git. For rule work the branch's CLI records structural facts (sections, entropy,
+  imports, signer, archive listing; never content) per sample into the run's artifact.
+- **The rate is published in the repo only** (`docs/detection/`, one report per run worth keeping,
+  with its caveats). Landing page and social copy only after 3 green weekly runs and Hoan's OK.
+
+Pull requests, in order (stacked where one needs the other):
+
+1. This plan; stale docs fixed (release-plan says the updater is still to do; it shipped in 0.1.0).
+2. Rust edition 2024, `rust-version`, `rust-toolchain.toml` (CI picks the pinned toolchain up by itself).
+3. Dependency refresh (the old `deps/upgrade-2026-11` branch is already in main through #31; delete it).
+4. Measurement that runs and says the honest number: 5xx retries, time-split column, per-sample
+   facts for misses, a misses-by-family table, reports committed under `docs/detection/`.
+5. Clean corpus beyond System32: 500+ pinned public files (unsigned and signed programs, installers,
+   archives, PDFs, scripts), fetched on the runner by hash; false positives listed per rule.
+6. Fuzzing: `cargo fuzz` targets for the OLE/VBA, OOXML, zip, shortcut and new parsers, with their
+   seeds replayed as ordinary tests on stable.
+7. Windows programs: a PE reader and heuristics (packers, entropy, import shape, .NET obfuscators,
+   unsigned only), measured before and after.
+8. Archives and disk images: RAR, 7z and ISO listings, a lone program or script inside is looked at
+   like a zip's.
+9. PDF: JavaScript with an open action, launch actions, embedded programs; `pdf` joins the measured types.
+10. Scripts: JS/VBS/PowerShell droppers the current checks miss (from the facts of 4).
+11. 0.5.0 notes: CHANGELOG, whats-new, version bump (Hoan tags).
+
+Exit for the stream: the time-split rate and the heuristics-only rate each measured on 3 runs, the
+heuristics-only rate up from 26 %, 0 false positives on System32 + the pinned clean corpus.
+
+Changes to `.github/workflows/` cannot be pushed from here (HTTPS token without the `workflow`
+scope): they go into `genra-av-stream-workflows.patch` next to the repo for Hoan to push over SSH,
+like `genra-av-ci-step.patch`.
 
 ## Shipped in 0.3 (reach and fewer steps)
 
@@ -65,6 +110,4 @@ lookup, switched off) stay open for the next version.
 ## Later
 
 - Microsoft Store channel (MSIX, re-signed by the Store).
-- Detection measurement against a public corpus (strategy.md, "How we measure"), published per release.
-- Wider file types: scripts and shortcuts arriving in archives, PDF with JavaScript.
 - Own domain (genraav.com) for the landing page and backend.

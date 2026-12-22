@@ -22,8 +22,9 @@ Exit: a real Kangatang sample is caught as malware; clean `.docx` stays OK; a ta
    checked on the device and never uploaded. Zero install, every OS, a link people can pass on Zalo.
 3. Server-side use: the core as a library/CLI for upload scanners in other products, next to ClamAV.
 4. Clean a document: write a copy without the VBA project (and without the worm's module sheet).
-5. Corpus: 50+ real macro samples and 500+ clean office files; false positives tracked per pack.
-6. Fuzzing (`cargo fuzz`) on the OLE and VBA parsers.
+5. Corpus: 50+ real malware samples per weekly run (on GitHub runners only) and 500+ pinned clean
+   files beside System32; false positives tracked per rule. Plan and order: docs/roadmap.md, "Detection stream".
+6. Fuzzing (`cargo fuzz`) on the OLE, VBA, OOXML, zip and shortcut parsers.
 
 Exit: 0 false positives on the clean corpus; people in 2 offices use the web check unprompted.
 Open source since 26/11/2026: Apache-2.0, public on GitHub (moved up from P1, Hoan).
