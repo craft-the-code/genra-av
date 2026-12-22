@@ -77,3 +77,10 @@ path = "fuzz_targets/rtf.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rar"
+path = "fuzz_targets/rar.rs"
+test = false
+doc = false
+bench = false

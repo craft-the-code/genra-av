@@ -88,10 +88,10 @@ def shape(facts: dict | None) -> str:
         if p.get("overlay", 0) > 0 and not p.get("installer"):
             bits.append("overlay")
         return "pe " + ", ".join(bits)
-    if m == "zip" and facts.get("zip"):
-        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in facts["zip"]})
-        locked = any(e.get("encrypted") for e in facts["zip"])
-        return f"zip of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
+    if m in ("zip", "rar") and facts.get(m):
+        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in facts[m]})
+        locked = any(e.get("encrypted") for e in facts[m])
+        return f"{m} of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
     if m == "text" and facts.get("text"):
         t = facts["text"]
         return "text " + (", ".join(t.get("tokens", [])[:5]) or "no telling words") + (f", token {t['longest_token']}" if t.get("longest_token", 0) > 1000 else "")

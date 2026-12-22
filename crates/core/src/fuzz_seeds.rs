@@ -3,7 +3,7 @@
 //! guessing magic numbers. Run when a builder changes, then commit the files:
 //!   cargo test -p genra-av-core --lib write_fuzz_seeds -- --ignored
 
-use crate::{extract, heur, iso, pdf, pe, rtf};
+use crate::{extract, heur, iso, pdf, pe, rar, rtf};
 use std::path::PathBuf;
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
@@ -55,6 +55,9 @@ fn write_fuzz_seeds() {
     put("rtf", "equation.rtf", &rtf::tests::rtf_with("Equation.3", &equation, ""));
     put("rtf", "equation.bin", &equation);
     put("rtf", "package-auto-update.rtf", &rtf::tests::rtf_with("Package", b"\x02\x00a.pdf.exe\x00", "\\objupdate"));
+    let files: &[(&str, &[u8], bool)] = &[("PO-1123.pdf.exe", b"MZ", false), ("docs/locked.js", b"x", true)];
+    put("rar", "v5.rar", &rar::tests::rar5(files));
+    put("rar", "v4.rar", &rar::tests::rar4(files));
     put("scan", "docm", &scan_seed(0, &docm));
     put("scan", "vbaProject.xls", &scan_seed(1, &vba));
     put("scan", "zip", &scan_seed(2, &zip));
