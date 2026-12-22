@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const INTERESTING: &[&str] = &[
     "doc", "docx", "docm", "dot", "dotm", "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltm", "xla", "xlam",
     "ppt", "pptx", "pptm", "pps", "ppsm", "rtf", "pdf", "js", "jse", "vbs", "vbe", "wsf", "hta", "ps1",
-    "bat", "cmd", "lnk", "url", "exe", "dll", "scr", "msi", "com", "cpl", "jar", "zip", "rar", "7z", "iso",
+    "bat", "cmd", "lnk", "url", "exe", "dll", "scr", "msi", "com", "cpl", "jar", "zip", "rar", "7z", "iso", "img",
     "img", "vhd",
 ];
 

@@ -13,6 +13,7 @@ nightly toolchain). The directory is outside the main workspace so stable builds
 | `lnk` | Windows shortcuts. |
 | `iso` | Disk images: the ISO 9660 / Joliet directory walk and each entry's range. |
 | `pdf` | PDF action counting, `#xx`-escaped names and Flate object streams. |
+| `rar` | RAR 4 and 5 headers, and the ranges of entries stored without compression. |
 | `rtf` | RTF objects (hex between control words), and the equations and links inside OLE2 files. |
 
 ## Run

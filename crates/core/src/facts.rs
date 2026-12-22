@@ -4,7 +4,7 @@
 //! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
 //! no code, no names from inside a document beyond archive entry names.
 
-use crate::{extract, heur, iso, pdf, pe};
+use crate::{extract, heur, iso, pdf, pe, rar};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -91,6 +91,9 @@ pub struct Facts {
     pub pe: Option<pe::Pe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zip: Vec<ZipName>,
+    /// RAR entries (names and sizes from the headers), at most 50.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rar: Vec<ZipName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
     /// OLE2 storage and stream paths (Office 97-2003 files, MSI, encrypted OOXML), at most 60.
@@ -224,6 +227,11 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         entropy: pe::entropy(&b[..b.len().min(8 << 20)]),
         pe: if m == "pe" { pe::parse(b) } else { None },
         zip,
+        rar: if m == "rar" {
+            rar::list(b).entries.into_iter().filter(|e| !e.dir).take(50).map(|e| ZipName { name: e.name, size: e.size, encrypted: e.encrypted }).collect()
+        } else {
+            Vec::new()
+        },
         text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
         pdf: (m == "pdf").then(|| pdf::keys(b)),

@@ -39,6 +39,11 @@ fn run(target: &str, data: &[u8]) {
         "pdf" => {
             let _ = genra_av_core::pdf::findings(data);
         }
+        "rar" => {
+            for (at, n) in genra_av_core::rar::list(data).entries.into_iter().filter_map(|e| e.stored) {
+                let _ = &data[at..at + n];
+            }
+        }
         "rtf" => {
             let _ = genra_av_core::rtf::findings(data);
             let _ = genra_av_core::rtf::ole_findings(data);

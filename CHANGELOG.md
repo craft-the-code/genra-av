@@ -12,6 +12,11 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   no well-formed equation (CVE-2017-11882), an object that loads from a web address (OLE2Link,
   CVE-2017-0199), an embedded program, an object that refreshes itself on open. Real equations and
   links to files on the computer or an office server are left alone.
+- RAR archives (4 and 5) and disk images (.iso, .img). File names are listed; what is stored without
+  compression is scanned like a zip's entries. Suspicious: a program named like paperwork (an
+  invoice, a waybill; also in zip files), a locked RAR holding a program, an archive or image that
+  holds nothing but a script or shortcut, and a disk image with a shortcut beside a hidden program.
+  Compressed RAR entries are judged by name only (RAR's decoder is not open source); 7z is not read.
 - PDF actions, counted like pdfid with `#xx` names decoded and compressed object streams opened.
   Suspicious: Launch of a program, JavaScript that runs on open with no form to serve (printing
   alone is fine), an attached program or script, and disguised action names.
