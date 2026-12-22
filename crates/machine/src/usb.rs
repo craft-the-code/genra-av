@@ -70,13 +70,11 @@ pub fn layout_with(root: &Path, pack: Option<&Pack>, reputation: Option<&Reputat
     entries.sort();
     for p in &entries {
         let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        if is_lnk && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
-            if let Some((sha, bad)) = scan_file(p, pack, reputation) {
-                if bad {
+        if is_lnk && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+            && let Some((sha, bad)) = scan_file(p, pack, reputation)
+                && bad {
                     out.shortcuts.push((p.clone(), sha));
                 }
-            }
-        }
     }
     if out.shortcuts.is_empty() {
         return out; // No worm shortcut: hidden items are the user's own business.
@@ -96,13 +94,12 @@ pub fn layout_with(root: &Path, pack: Option<&Pack>, reputation: Option<&Reputat
         }
         find_payload(p, 1, pack, reputation, &mut budget, &mut out.payload);
         out.hidden.push(p.clone());
-        if blank_name(p) {
-            if let Ok(inner) = std::fs::read_dir(p) {
+        if blank_name(p)
+            && let Ok(inner) = std::fs::read_dir(p) {
                 let mut inner: Vec<PathBuf> = inner.flatten().map(|e| e.path()).filter(|q| is_hidden(q) && !reserved(q)).collect();
                 inner.sort();
                 out.hidden.extend(inner.into_iter().filter(|q| !out.payload.iter().any(|(x, _)| x == q)));
             }
-        }
     }
     out
 }

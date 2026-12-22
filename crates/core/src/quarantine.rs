@@ -145,11 +145,10 @@ impl Quarantine {
         let mut items = Vec::new();
         for e in std::fs::read_dir(&self.dir)? {
             let p = e?.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("json") {
-                if let Ok(item) = serde_json::from_slice::<Item>(&std::fs::read(&p)?) {
+            if p.extension().and_then(|x| x.to_str()) == Some("json")
+                && let Ok(item) = serde_json::from_slice::<Item>(&std::fs::read(&p)?) {
                     items.push(item);
                 }
-            }
         }
         items.sort_by_key(|a| std::cmp::Reverse(a.quarantined_at));
         Ok(items)

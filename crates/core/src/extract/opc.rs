@@ -54,13 +54,12 @@ pub fn part_name(raw: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
                 out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
-        }
         out.push(if bytes[i] == b'\\' { b'/' } else { bytes[i] });
         i += 1;
     }
@@ -437,11 +436,10 @@ pub fn auto_run_names(xml: &str) -> Result<Vec<String>> {
     let wanted = [Wanted { ns: None, local: "name" }];
     let mut out = Vec::new();
     walk(xml, NS_SHEET, &["definedName"], &wanted, false, |_, f| {
-        if let Some(n) = f.get(0) {
-            if is_auto_run_name(n) {
+        if let Some(n) = f.get(0)
+            && is_auto_run_name(n) {
                 out.push(n.to_string());
             }
-        }
         Ok(Action::Keep)
     })?;
     Ok(out)

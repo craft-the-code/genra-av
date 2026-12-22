@@ -171,12 +171,11 @@ impl<'a> Scope<'a> {
 /// Startup.localized/Excel`, and the older sandbox location).
 pub fn xlstart_dirs() -> Vec<PathBuf> {
     let mut out = targets::excel_startup_dirs();
-    if cfg!(target_os = "macos") {
-        if let Some(h) = crate::home() {
+    if cfg!(target_os = "macos")
+        && let Some(h) = crate::home() {
             out.push(h.join("Library/Group Containers/UBF8T346G9.Office/User Content.localized/Startup.localized/Excel"));
             out.push(h.join("Library/Containers/com.microsoft.Excel/Data/Library/Application Support/Microsoft/Office/Startup/Excel"));
         }
-    }
     out.retain(|p| p.is_dir());
     out.dedup();
     out
@@ -400,12 +399,11 @@ pub fn plan_for_threat_in(path: &Path, report: &Report, scope: &Scope) -> Plan {
                 if crate::journal::resolved(&f) == this {
                     continue;
                 }
-                if let Some(r) = scan_path(&f, scope) {
-                    if same_infection(report, &r) || r.should_quarantine() {
+                if let Some(r) = scan_path(&f, scope)
+                    && (same_infection(report, &r) || r.should_quarantine()) {
                         steps.push(xlstart_step(&f, &scope.excel));
                         xlstart += 1;
                     }
-                }
             }
         }
         let mut ctx = scanner::Context::new(scope.pack, scope.reputation, scanner::Cache::default());

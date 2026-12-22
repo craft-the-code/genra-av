@@ -3,6 +3,7 @@ name = "genra-av-machine"
 description = "Machine repair for Genra AV: journal and undo, the fixed list of repair actions, Excel, health and startup items"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -16,8 +17,8 @@ serde_json = "1"
 sha2 = "0.11"
 hex = "0.4"
 getrandom = "0.4"
-cfb = "0.16"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+cfb = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 plist = { version = "1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

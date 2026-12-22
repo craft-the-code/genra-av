@@ -259,12 +259,11 @@ pub fn persistence() -> Vec<Persist> {
             };
             let mut target = r.target.clone();
             let mut command = r.command.clone();
-            if let Some(f) = file.as_ref().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))) {
-                if let Some(l) = std::fs::read(f).ok().and_then(|b| genra_av_core::heur::parse_lnk(&b)) {
+            if let Some(f) = file.as_ref().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+                && let Some(l) = std::fs::read(f).ok().and_then(|b| genra_av_core::heur::parse_lnk(&b)) {
                     command = format!("\"{}\" {}", l.target, l.arguments).trim_end().to_string();
                     target = (!l.target.is_empty()).then(|| PathBuf::from(expand_env(&l.target, |k| std::env::var(k).ok())));
                 }
-            }
             Some(Persist { id: r.id, name: r.name, scope: r.scope, kind, target, command, file })
         })
         .collect()
@@ -686,20 +685,20 @@ mod imp {
             }
         }
         let schtasks = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32\\schtasks.exe")).filter(|p| tasks && p.is_file());
-        if let Some(exe) = schtasks {
-            if let Ok(o) = proc::run(&exe.to_string_lossy(), &["/query", "/fo", "csv", "/v"], Duration::from_secs(30)) {
-                for t in parse_schtasks_csv(&o.stdout) {
-                    out.push(Raw {
-                        id: format!("task:{}", t.name),
-                        name: t.name.trim_start_matches('\\').to_string(),
-                        location: "Task Scheduler".into(),
-                        target: command_target(&t.command, env),
-                        command: t.command,
-                        scope: ItemScope::System,
-                        handle: Handle::Task { name: t.name.clone() },
-                        xlstart: false,
-                    });
-                }
+        if let Some(exe) = schtasks
+            && let Ok(o) = proc::run(&exe.to_string_lossy(), &["/query", "/fo", "csv", "/v"], Duration::from_secs(30))
+        {
+            for t in parse_schtasks_csv(&o.stdout) {
+                out.push(Raw {
+                    id: format!("task:{}", t.name),
+                    name: t.name.trim_start_matches('\\').to_string(),
+                    location: "Task Scheduler".into(),
+                    target: command_target(&t.command, env),
+                    command: t.command,
+                    scope: ItemScope::System,
+                    handle: Handle::Task { name: t.name.clone() },
+                    xlstart: false,
+                });
             }
         }
         out

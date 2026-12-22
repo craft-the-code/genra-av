@@ -416,11 +416,10 @@ fn scan_one(path: &Path, pack: Option<&Pack>, rep: Option<&Reputation>, json: bo
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut report = genra_av_core::scan_named(&name, &bytes, pack, rep);
-    if defender {
-        if let Ok(abs) = std::path::absolute(path) {
+    if defender
+        && let Ok(abs) = std::path::absolute(path) {
             genra_av_machine::defender::second_opinion(&mut report, &abs, pack.map(|p| p.disabled.as_slice()).unwrap_or(&[]));
         }
-    }
     let bad = report.verdict.is_some_and(|v| v >= Severity::Suspicious);
     if json {
         let mut v = serde_json::to_value(&report).unwrap_or_default();

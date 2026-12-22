@@ -308,7 +308,7 @@ async fn plan_repair(app: AppHandle, path: String) -> Result<PlanPreview, repair
     let st = app.state::<AppState>();
     let p = st.allowed(&path).map_err(|e| failure("not_allowed", e))?;
     let rules = st.rules();
-    let gen = st.plan_gen.load(Ordering::SeqCst);
+    let generation = st.plan_gen.load(Ordering::SeqCst);
     let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let report = repair::precheck(&rules, &p)?;
@@ -323,7 +323,7 @@ async fn plan_repair(app: AppHandle, path: String) -> Result<PlanPreview, repair
         };
         // Checked under the lock: a press that started meanwhile has bumped the generation.
         if let Ok(mut m) = st.previews.lock() {
-            if st.plan_gen.load(Ordering::SeqCst) != gen {
+            if st.plan_gen.load(Ordering::SeqCst) != generation {
                 return Ok(view);
             }
             m.retain(|_, v| v.at.elapsed() < PREVIEW_FRESH);
@@ -710,11 +710,10 @@ fn open_link(which: String) -> Result<(), String> {
 #[tauri::command]
 async fn machine_overview(app: AppHandle, refresh: bool) -> Result<Arc<machine::Overview>, String> {
     let st = app.state::<AppState>();
-    if !refresh {
-        if let Some(o) = st.overview.lock().ok().and_then(|o| o.clone()) {
+    if !refresh
+        && let Some(o) = st.overview.lock().ok().and_then(|o| o.clone()) {
             return Ok(o);
         }
-    }
     let rules = st.rules();
     let a = app.clone();
     let o = tauri::async_runtime::spawn_blocking(move || Arc::new(machine::overview(a.state::<AppState>().machine.as_ref(), &rules)))
@@ -938,11 +937,10 @@ fn set_send_hashes(st: St, on: bool) -> Result<Settings, String> {
 /// about the user and is stored only in the data folder.
 fn install_id(data: &Path) -> Result<String, String> {
     let file = data.join("install_id");
-    if let Ok(s) = std::fs::read_to_string(&file) {
-        if let Ok(id) = uuid::Uuid::parse_str(s.trim()) {
+    if let Ok(s) = std::fs::read_to_string(&file)
+        && let Ok(id) = uuid::Uuid::parse_str(s.trim()) {
             return Ok(id.hyphenated().to_string());
         }
-    }
     let id = uuid::Uuid::new_v4().hyphenated().to_string();
     std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
     std::fs::write(&file, &id).map_err(|e| e.to_string())?;
@@ -1023,11 +1021,10 @@ async fn update_once(app: &AppHandle) {
             status.last_error = None;
             if let packs::Outcome::Installed(_) = o {
                 let d = data.clone();
-                if let Ok(loaded) = tauri::async_runtime::spawn_blocking(move || packs::load(&d)).await {
-                    if let Ok(mut r) = st.rules.write() {
+                if let Ok(loaded) = tauri::async_runtime::spawn_blocking(move || packs::load(&d)).await
+                    && let Ok(mut r) = st.rules.write() {
                         *r = Arc::new(loaded);
                     }
-                }
             }
         }
         Err(e) => status.last_error = Some(format!("{e:#}")),
@@ -1086,14 +1083,12 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     // A session the login item started carries `--hidden`; a restart would keep it and the window
     // the user just pressed in would vanish into the tray. Start the new version plainly instead.
-    if tray::started_hidden() {
-        if let Ok(exe) = std::env::current_exe() {
-            if std::process::Command::new(exe).spawn().is_ok() {
+    if tray::started_hidden()
+        && let Ok(exe) = std::env::current_exe()
+            && std::process::Command::new(exe).spawn().is_ok() {
                 app.exit(0);
                 return Ok(());
             }
-        }
-    }
     app.restart()
 }
 
@@ -1119,12 +1114,11 @@ pub fn run() {
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            if let Some(p) = shell::file_arg(&argv, &cwd) {
-                if let Some(st) = app.try_state::<AppState>() {
+            if let Some(p) = shell::file_arg(&argv, &cwd)
+                && let Some(st) = app.try_state::<AppState>() {
                     st.allow(&p);
                     let _ = app.emit("open-path", p.to_string_lossy().into_owned());
                 }
-            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -1171,14 +1165,12 @@ pub fn run() {
             {
                 let st = app.state::<AppState>();
                 let first = st.settings.lock().ok().filter(|s| !s.autostart_applied).map(|s| s.start_at_login);
-                if let Some(on) = first {
-                    if tray::sync_autostart(app.handle(), on).is_ok() && !cfg!(debug_assertions) {
-                        if let Ok(mut s) = st.settings.lock() {
+                if let Some(on) = first
+                    && tray::sync_autostart(app.handle(), on).is_ok() && !cfg!(debug_assertions)
+                        && let Ok(mut s) = st.settings.lock() {
                             s.autostart_applied = true;
                             let _ = s.save(&st.data);
                         }
-                    }
-                }
             }
             // The window starts hidden (tauri.conf.json); the login item keeps it in the tray.
             // Without a tray icon nothing could bring a hidden window back: show it anyway.

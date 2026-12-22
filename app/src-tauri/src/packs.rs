@@ -169,11 +169,10 @@ pub async fn update<F: Fetch>(data: &Path, fetch: &F, keys: &[VerifyingKey], now
         if Sha256::digest(&installed) == Sha256::digest(&json) && load_dir(data, &current, keys, now).is_ok() {
             return Ok(Outcome::UpToDate(pack.version));
         }
-        if let Ok(old) = Pack::parse(&installed) {
-            if pack.version <= old.version && load_dir(data, &current, keys, now).is_ok() {
+        if let Ok(old) = Pack::parse(&installed)
+            && pack.version <= old.version && load_dir(data, &current, keys, now).is_ok() {
                 bail!("rule pack version {} is not newer than the installed {}", pack.version, old.version);
             }
-        }
     }
     PackState::load(&state_path(data))?.check(&pack, &json)?;
 
