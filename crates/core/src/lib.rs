@@ -3,9 +3,13 @@
 
 pub mod clean;
 pub mod extract;
+pub mod facts;
 pub mod heur;
+pub mod iso;
 pub mod ovba;
 pub mod paths;
+pub mod pdf;
+pub mod pe;
 pub mod quarantine;
 pub mod reputation;
 pub mod rules;

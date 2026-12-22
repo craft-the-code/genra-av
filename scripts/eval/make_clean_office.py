@@ -5,9 +5,16 @@ Usage: make_clean_office.py <out-dir> <count>   (needs python-docx and openpyxl)
 
 Half Word, half Excel, with Vietnamese text, tables, formulas and a hidden sheet, the things office
 files really carry. Genra must not flag any of them.
+
+Also fetches the pinned public corpus (clean_corpus.py, clean-corpus.json) into <out-dir>/pinned/, so
+the detection-report's clean job scans it with the generated files. That is a stopgap: the job runs
+this script and scans its folder, and a workflow change cannot be pushed from the stream that added
+the corpus. genra-av-stream-workflows.patch gives the corpus its own step and results file; once it
+is applied, set GENRA_PINNED_CORPUS=0 in that job or drop this call.
 """
 import os
 import random
+import subprocess
 import sys
 
 import docx
@@ -49,5 +56,13 @@ def main() -> None:
             wb.save(os.path.join(out, f"bang-tinh-{i}.xlsx"))
 
 
+def pinned(out: str) -> None:
+    if os.environ.get("GENRA_PINNED_CORPUS", "1") == "0":
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    subprocess.run([sys.executable, os.path.join(here, "clean_corpus.py"), "fetch", os.path.join(out, "pinned")], check=False)
+
+
 if __name__ == "__main__":
     main()
+    pinned(sys.argv[1])
