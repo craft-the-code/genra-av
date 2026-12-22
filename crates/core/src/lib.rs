@@ -4,6 +4,8 @@
 pub mod clean;
 pub mod extract;
 pub mod facts;
+#[cfg(test)]
+mod fuzz_seeds;
 pub mod heur;
 pub mod iso;
 pub mod ovba;

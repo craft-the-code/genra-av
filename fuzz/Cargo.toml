@@ -1,0 +1,72 @@
+# Fuzzing the parsers that read untrusted files (ROADMAP P1, item 6). Not part of the main workspace:
+# it needs a nightly toolchain and libFuzzer. Run with cargo-fuzz (docs/testing/fuzzing.md):
+#   cargo +nightly fuzz run scan -- -max_total_time=300
+# The seeds in seeds/ and every crash kept in regressions/ are replayed on stable by
+# crates/core/tests/fuzz_replay.rs, so a fixed crash stays fixed in the ordinary test run.
+[package]
+name = "genra-av-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+genra-av-core = { path = "../crates/core" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "scan"
+path = "fuzz_targets/scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "office"
+path = "fuzz_targets/office.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pe"
+path = "fuzz_targets/pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ovba"
+path = "fuzz_targets/ovba.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lnk"
+path = "fuzz_targets/lnk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "iso"
+path = "fuzz_targets/iso.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
