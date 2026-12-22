@@ -235,12 +235,12 @@ fn central_directory_count(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(rec[32..40].try_into().ok()?))
 }
 
-/// The `[Content_Types].xml` member, found case-insensitively.
 /// Entry `i`'s name; empty when it cannot be read (open_zip refuses such archives anyway).
 pub(crate) fn name_at(ar: &ZipArchive<Cursor<&[u8]>>, i: usize) -> String {
     ar.name_for_index(i).and_then(|r| r.ok()).map(|n| n.into_owned()).unwrap_or_default()
 }
 
+/// The `[Content_Types].xml` member, found case-insensitively.
 pub(crate) fn content_types_index(ar: &ZipArchive<Cursor<&[u8]>>) -> Option<usize> {
     (0..ar.len()).find(|&i| name_at(ar, i).eq_ignore_ascii_case(CONTENT_TYPES))
 }
@@ -395,7 +395,6 @@ pub(crate) fn is_remote(target: &str) -> bool {
 /// vbaProject.bin, whatever it is named, as opposed to a document that contains one.
 pub(crate) fn is_bare_vba_project(bytes: &[u8]) -> bool {
     let Ok(comp) = cfb::CompoundFile::open(Cursor::new(bytes)) else { return false };
-    
     comp.walk().any(|e| {
         e.is_stream() && e.name().eq_ignore_ascii_case("dir") && e.path().parent().and_then(Path::parent) == Some(Path::new("/"))
     })
