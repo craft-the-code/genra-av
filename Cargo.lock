@@ -1658,6 +1658,7 @@ dependencies = [
  "boreal",
  "cfb 0.16.0",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.3",
  "hex",
  "memchr",

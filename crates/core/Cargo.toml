@@ -20,6 +20,7 @@ ed25519-dalek = "3"
 getrandom = "0.4"
 quick-xml = "0.42"
 memchr = "2"
+flate2 = "1"
 boreal = { version = "1.4", default-features = false, features = ["object", "hash", "authenticode"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -4,7 +4,7 @@
 //! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
 //! no code, no names from inside a document beyond archive entry names.
 
-use crate::{extract, pe};
+use crate::{extract, heur, iso, pdf, pe};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -93,6 +93,24 @@ pub struct Facts {
     pub zip: Vec<ZipName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
+    /// OLE2 storage and stream paths (Office 97-2003 files, MSI, encrypted OOXML), at most 60.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ole: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<pdf::Keys>,
+    /// Disk image entries: path, size, hidden.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub iso: Vec<(String, u64, bool)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lnk: Option<LnkFacts>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LnkFacts {
+    /// Extension of the target (exe, dll, ...), not the path.
+    pub target_ext: String,
+    pub arguments_len: usize,
+    pub argument_tokens: Vec<&'static str>,
 }
 
 pub fn magic(b: &[u8]) -> &'static str {
@@ -179,6 +197,11 @@ fn text_facts(b: &[u8]) -> Text {
     }
 }
 
+fn ole_paths(b: &[u8]) -> Vec<String> {
+    let Ok(comp) = cfb::CompoundFile::open(std::io::Cursor::new(b)) else { return Vec::new() };
+    comp.walk().take(60).map(|e| e.path().to_string_lossy().into_owned()).collect()
+}
+
 pub fn facts(name: &str, b: &[u8]) -> Facts {
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
     let m = magic(b);
@@ -202,6 +225,18 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         pe: if m == "pe" { pe::parse(b) } else { None },
         zip,
         text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
+        ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
+        pdf: (m == "pdf").then(|| pdf::keys(b)),
+        iso: if m == "iso" { iso::list(b).into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
+        lnk: if m == "lnk" {
+            heur::parse_lnk(b).map(|l| LnkFacts {
+                target_ext: l.target.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default(),
+                arguments_len: l.arguments.chars().count(),
+                argument_tokens: text_facts(l.arguments.as_bytes()).tokens,
+            })
+        } else {
+            None
+        },
     }
 }
 
