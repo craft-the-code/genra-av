@@ -49,7 +49,7 @@ the `release` environment: [releasing.md](releasing.md).
 - Stable links for the landing page: `https://github.com/craft-the-code/genra-av/releases/latest/download/<file>`
   with fixed file names per OS (`Genra-AV-Setup.exe`, `Genra-AV.msi`, `Genra-AV.dmg`, `Genra-AV.AppImage`, `genra-av.deb`).
 - The Tauri updater reads `latest.json` from the latest release (its own minisign keypair, public
-  key in `app/src-tauri/tauri.release.conf.json`; wiring the updater plugin into the app is still to do).
+  key in `app/src-tauri/tauri.release.conf.json`). The app checks it through `tauri-plugin-updater` since 0.1.0.
 - 0.x releases are GitHub **pre-releases**. `releases/latest` skips pre-releases, so the fixed
   `latest/download` links and the updater endpoint only resolve from the first non-pre-release;
   until then, link testers to the tag (`releases/download/v0.1.0/<file>`).
