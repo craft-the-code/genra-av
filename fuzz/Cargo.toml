@@ -70,3 +70,10 @@ path = "fuzz_targets/pdf.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rtf"
+path = "fuzz_targets/rtf.rs"
+test = false
+doc = false
+bench = false

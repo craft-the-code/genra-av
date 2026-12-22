@@ -6,6 +6,11 @@
 //! Only the embedded objects are read: `\objdata` groups are reduced to their hex digits (control
 //! words and braces that obfuscators sprinkle in are dropped first, as Word drops them), decoded,
 //! and searched for the class names and CLSIDs of the components those exploits need.
+//!
+//! Neither component is malware by itself. Reports, exam papers and theses written before 2018 are
+//! full of real Equation Editor objects, and a spreadsheet pasted as a link is an OLE2Link object.
+//! So an equation counts only when it is not a well-formed equation, and a link only when it loads
+//! from the web. All findings are "suspicious" (heur.rs says why): nothing is moved on these alone.
 
 use crate::rules::Severity;
 use crate::Finding;
@@ -14,7 +19,13 @@ use crate::Finding;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OBJECTS: usize = 64;
 
-/// Equation Editor 3.0, removed by Microsoft in 2018: an embedded one exists to exploit it.
+/// Most bytes walked while decoding, beyond the file's own size: `\\objdata` groups can nest, and
+/// each is read from its own start.
+const EXTRA_WORK: usize = 64 * 1024 * 1024;
+const OLE_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// Equation Editor 3.0, removed by Microsoft in 2018 (CVE-2017-11882). MathType's class (0002CE03)
+/// is not here: it is a different program that never had the hole.
 const EQUATION_CLSIDS: &[[u8; 16]] = &[
     [0x02, 0xCE, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
     [0x01, 0xCE, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
@@ -30,7 +41,11 @@ pub fn is_rtf(b: &[u8]) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Objects {
     pub count: usize,
+    /// An Equation Editor object that is not a well-formed equation (see [`real_equation`]).
     pub equation: bool,
+    /// Well-formed equations: ordinary documents have them.
+    pub equations_ok: usize,
+    /// A linked object that loads from a web address.
     pub ole2link: bool,
     /// `\objupdate`: Word refreshes the object as the file opens, without a click.
     pub auto_update: bool,
@@ -48,8 +63,8 @@ fn hex_val(c: u8) -> Option<u8> {
 }
 
 /// The hex digits of one `\objdata` group, decoded, with control words and nested groups' braces
-/// skipped. Stops at the brace that closes the group.
-fn objdata(b: &[u8], mut i: usize, budget: &mut usize) -> Vec<u8> {
+/// skipped. Stops at the brace that closes the group; also returns where it stopped.
+fn objdata(b: &[u8], mut i: usize, budget: &mut usize) -> (Vec<u8>, usize) {
     let mut depth = 1usize;
     let mut out = Vec::new();
     let mut high: Option<u8> = None;
@@ -109,7 +124,7 @@ fn objdata(b: &[u8], mut i: usize, budget: &mut usize) -> Vec<u8> {
         }
         i += 1;
     }
-    out
+    (out, i.min(b.len()))
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> bool {
@@ -122,18 +137,83 @@ fn find_ci(hay: &[u8], needle: &[u8]) -> bool {
 
 const PROGRAM_EXT: &[&[u8]] = &[b".exe", b".scr", b".js", b".jse", b".vbs", b".vbe", b".hta", b".bat", b".cmd", b".ps1", b".lnk", b".wsf", b".cpl", b".dll", b".sct"];
 
+/// A real equation, as Equation Editor wrote it: the 28-byte header, MTEF 1 to 3, a plausible size,
+/// and no font record whose name is longer than the 32 characters Windows allows (the overflow of
+/// CVE-2017-11882 and CVE-2018-0802). A real one has zero bytes all over, so a long run without any
+/// where a name would be is the sign; the records are not walked one by one.
+fn real_equation(native: &[u8]) -> bool {
+    let Some((head, mtef)) = native.split_at_checked(28) else { return false };
+    let size = u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize;
+    if head[..2] != [28, 0] || head[2..6] != [0, 0, 2, 0] || size > mtef.len() || size > 16 * 1024 {
+        return false;
+    }
+    if mtef.len() < 5 || !(1..=3).contains(&mtef[0]) || mtef[1] > 1 || mtef[2] > 1 {
+        return false;
+    }
+    // A font record is the tag 8, the typeface, the style, then the name up to a zero byte.
+    let long = |at: usize| mtef.get(at..at + 33).is_some_and(|n| !n.contains(&0));
+    !(5..mtef.len()).any(|i| mtef[i] == 8 && long(i + 3))
+}
+
+/// The address a linked object loads from is on the web: a URL moniker, or the address itself.
+fn from_the_web(b: &[u8]) -> bool {
+    find(b, &URL_MONIKER) || find(b, b"h\0t\0t\0p\0") || find_ci(b, b"http://") || find_ci(b, b"https://")
+}
+
+/// Objects in a compound file: one object on its own (an `oleObject1.bin` part, or an RTF object's
+/// data) or an Office 97-2003 document, where each sits in its own storage. A link's address is in
+/// the `\x01Ole` stream; an equation's content in `Equation Native`. `None` when it cannot be read.
+fn ole_objects(b: &[u8]) -> Option<Objects> {
+    use std::io::Read;
+    let mut comp = cfb::CompoundFile::open(std::io::Cursor::new(b)).ok()?;
+    let mut o = Objects::default();
+    let mut equations = Vec::new();
+    let mut links = Vec::new();
+    for e in comp.walk().take(4096) {
+        let path = e.path().to_path_buf();
+        if !e.is_stream() {
+            if EQUATION_CLSIDS.contains(&uuid_bytes_le(e.clsid().as_bytes())) {
+                equations.push(path);
+            }
+        } else if e.name().eq_ignore_ascii_case("\u{1}ole") {
+            links.push(path);
+        }
+    }
+    let mut read = |path: &std::path::Path| {
+        let mut v = Vec::new();
+        if let Ok(s) = comp.open_stream(path) {
+            let _ = s.take(64 * 1024).read_to_end(&mut v);
+        }
+        v
+    };
+    o.count = equations.len() + links.len();
+    for storage in equations {
+        if real_equation(&read(&storage.join("Equation Native"))) {
+            o.equations_ok += 1;
+        } else {
+            o.equation = true;
+        }
+    }
+    o.ole2link = links.iter().any(|p| from_the_web(&read(p)));
+    Some(o)
+}
+
 pub fn objects(b: &[u8]) -> Objects {
     let mut o = Objects::default();
     if !is_rtf(b) {
         return o;
     }
+    // Word refreshes such an object as the file opens, without a click.
+    o.auto_update = find(b, b"\\objupdate");
     let mut budget = MAX_OBJECT_BYTES;
+    let mut work = b.len().saturating_add(EXTRA_WORK);
     let mut from = 0;
-    while o.count < MAX_OBJECTS {
+    while o.count < MAX_OBJECTS && budget > 0 && work > 0 {
         let Some(p) = memchr::memmem::find(&b[from..], b"\\objdata") else { break };
         let at = from + p + 8;
         from = at;
-        let data = objdata(b, at, &mut budget);
+        let (data, stop) = objdata(&b[..at.saturating_add(work).min(b.len())], at, &mut budget);
+        work = work.saturating_sub((stop - at).max(1));
         if data.is_empty() {
             continue;
         }
@@ -141,10 +221,17 @@ pub fn objects(b: &[u8]) -> Objects {
         // The OLE1 header names the class ("Equation.3", "Package", "OLE2Link"); the embedded
         // compound file carries the CLSID. Either is enough: obfuscators change one or the other.
         let head = &data[..data.len().min(256)];
-        if find_ci(head, b"equation.") || find_ci(head, b"eqnedt") || EQUATION_CLSIDS.iter().any(|c| find(&data, c)) {
-            o.equation = true;
+        let inner = memchr::memmem::find(&data, OLE_MAGIC).and_then(|at| ole_objects(&data[at..])).unwrap_or_default();
+        let equation = find_ci(head, b"equation.3") || find_ci(head, b"equation.2") || find_ci(head, b"eqnedt") || EQUATION_CLSIDS.iter().any(|c| find(&data, c));
+        if equation {
+            // Word never marks a real equation for refresh on open; exploits do, to need no click.
+            if inner.equations_ok > 0 && !inner.equation && !o.auto_update {
+                o.equations_ok += 1;
+            } else {
+                o.equation = true;
+            }
         }
-        if find_ci(head, b"ole2link") || find(&data, &OLE2LINK_CLSID) {
+        if inner.ole2link || ((find_ci(head, b"ole2link") || find(&data, &OLE2LINK_CLSID)) && from_the_web(&data)) {
             o.ole2link = true;
         }
         if find_ci(head, b"package") {
@@ -153,41 +240,33 @@ pub fn objects(b: &[u8]) -> Objects {
                 o.package_program = true;
             }
         }
-        if budget == 0 {
-            break;
-        }
     }
-    // Whole-file signs that do not need the object decoded.
-    o.auto_update = find(b, b"\\objupdate");
-    if !o.equation {
-        o.equation = find_ci(b, b"equation.3") || find_ci(b, b"4571756174696f6e2e33") || find_ci(b, b"02ce020000000000c000000000000046");
+    // Objects the decoder could not follow: the names in clear or in hex, when nothing above
+    // explains them.
+    if !o.equation && o.equations_ok == 0 {
+        o.equation = find_ci(b, b"\\objclass equation.3") || find_ci(b, b"4571756174696f6e2e33") || find_ci(b, b"02ce020000000000c000000000000046");
     }
     if !o.ole2link {
-        o.ole2link = find_ci(b, b"4f4c45324c696e6b") || find_ci(b, b"0003000000000000c000000000000046");
+        o.ole2link = (find_ci(b, b"4f4c45324c696e6b") || find_ci(b, b"0003000000000000c000000000000046")) && find_ci(b, b"e0c9ea79f9bace118c8200aa004ba90b");
     }
     o
 }
 
-fn finding(rule: &str, severity: Severity, vi: &str, en: &str) -> Finding {
+fn finding(rule: &str, vi: &str, en: &str) -> Finding {
     Finding {
         rule: rule.into(),
         family: "exploit".into(),
-        severity,
+        severity: Severity::Suspicious,
         message_vi: vi.into(),
         message_en: Some(en.into()),
-        auto_quarantine: severity == Severity::Malware,
+        auto_quarantine: false,
     }
 }
 
-/// An embedded OLE object on its own (an `oleObject*.bin` part of a .docx or .xlsx): its class
-/// is the compound file's root CLSID, plus the same searches as for an RTF object.
-pub fn ole_object_findings(b: &[u8]) -> Vec<Finding> {
-    let root = cfb::CompoundFile::open(std::io::Cursor::new(b)).ok().map(|c| *c.root_entry().clsid().as_bytes());
-    let mut o = Objects { count: 1, ..Objects::default() };
-    let clsid_is = |c: &[u8; 16]| root.is_some_and(|r| uuid_bytes_le(&r) == *c);
-    o.equation = EQUATION_CLSIDS.iter().any(clsid_is) || find_ci(&b[..b.len().min(1 << 20)], b"equation native");
-    o.ole2link = clsid_is(&OLE2LINK_CLSID);
-    from_objects(&o)
+/// Objects of an OLE2 file: an Office 97-2003 document (.xls, .doc, .ppt, and an .xlsx that is
+/// really one), or an embedded object on its own (an `oleObject*.bin` part of a .docx or .xlsx).
+pub fn ole_findings(b: &[u8]) -> Vec<Finding> {
+    ole_objects(b).map(|o| from_objects(&o)).unwrap_or_default()
 }
 
 /// cfb gives the CLSID as a UUID (big-endian fields); the file stores the first three fields little-endian.
@@ -206,78 +285,25 @@ pub fn findings(b: &[u8]) -> Vec<Finding> {
 /// URL moniker {79EAC9E0-BAF9-11CE-8C82-00AA004BA90B} as stored: a link that loads from the web.
 const URL_MONIKER: [u8; 16] = [0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B];
 
-/// Objects embedded in an Office 97-2003 file (.xls, .doc, .ppt, and an .xlsx that is really one):
-/// each sits in its own storage with a `\x01Ole` stream, which for a linked object holds the
-/// moniker it loads from. A web address there is CVE-2017-0199 in a spreadsheet: the 22/12
-/// measurement found it in nearly every missed .xls. Equation Editor objects are found by CLSID.
-pub fn ole_document_findings(b: &[u8]) -> Vec<Finding> {
-    use std::io::Read;
-    let Ok(mut comp) = cfb::CompoundFile::open(std::io::Cursor::new(b)) else { return Vec::new() };
-    let mut o = Objects::default();
-    let mut web_text = false;
-    let entries: Vec<(std::path::PathBuf, bool, [u8; 16])> =
-        comp.walk().take(4096).map(|e| (e.path().to_path_buf(), e.is_stream(), uuid_bytes_le(e.clsid().as_bytes()))).collect();
-    for (path, is_stream, clsid) in &entries {
-        if !is_stream {
-            if EQUATION_CLSIDS.contains(clsid) {
-                o.equation = true;
-            }
-            if *clsid == OLE2LINK_CLSID {
-                o.ole2link = true;
-            }
-            continue;
-        }
-        let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if name != "\u{1}ole" {
-            continue;
-        }
-        o.count += 1;
-        let mut head = Vec::new();
-        if let Ok(s) = comp.open_stream(path) {
-            let _ = s.take(64 * 1024).read_to_end(&mut head);
-        }
-        if find(&head, &URL_MONIKER) {
-            o.ole2link = true;
-        }
-        let utf16_http: Vec<u8> = "http".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        if find(&head, &utf16_http) || find_ci(&head, b"http://") || find_ci(&head, b"https://") {
-            web_text = true;
-        }
-    }
-    let mut out = from_objects(&o);
-    if web_text && !o.ole2link {
-        out.push(finding(
-            "builtin.ole_object_web_link",
-            Severity::Suspicious,
-            "Tài liệu có đối tượng nhúng trỏ tới một địa chỉ web: khi mở, Office có thể tải nội dung từ đó.",
-            "The document has an embedded object pointing at a web address: Office may load content from it on open.",
-        ));
-    }
-    out
-}
-
 fn from_objects(o: &Objects) -> Vec<Finding> {
     let mut out = Vec::new();
     if o.equation {
         out.push(finding(
             "builtin.rtf_equation_editor",
-            Severity::Malware,
-            "Tài liệu nhúng Equation Editor, thành phần Microsoft đã gỡ năm 2018 vì lỗi bảo mật: chỉ mã độc còn dùng.",
-            "The document embeds Equation Editor, which Microsoft removed in 2018 for its security holes: only malware still uses it.",
+            "Tài liệu có đối tượng Equation Editor nhưng bên trong không phải công thức: cách mã độc lợi dụng lỗi cũ của Word để chạy.",
+            "The document has an Equation Editor object that holds no real equation: how malware uses an old hole in Word to run.",
         ));
     }
-    if o.ole2link && (o.auto_update || o.count > 0) {
+    if o.ole2link {
         out.push(finding(
             "builtin.rtf_ole2link",
-            Severity::Malware,
-            "Tài liệu tự tải nội dung từ Internet khi mở (OLE2Link): cách mã độc chạy mà không cần macro.",
-            "The document fetches content from the internet as it opens (OLE2Link): a way malware runs without macros.",
+            "Tài liệu có đối tượng tự tải nội dung từ một địa chỉ web khi mở (OLE2Link): mã độc hay dùng cách này để chạy mà không cần macro.",
+            "The document has an object that loads its content from a web address as it opens (OLE2Link): a way malware runs without macros.",
         ));
     }
     if o.package_program {
         out.push(finding(
             "builtin.rtf_embedded_program",
-            Severity::Suspicious,
             "Tài liệu có gói kèm một chương trình hoặc script: đừng bấm vào biểu tượng trong tài liệu.",
             "The document carries a program or script inside: do not click the icon in it.",
         ));
@@ -285,7 +311,6 @@ fn from_objects(o: &Objects) -> Vec<Finding> {
     if out.is_empty() && o.auto_update && o.count > 0 {
         out.push(finding(
             "builtin.rtf_object_autoupdate",
-            Severity::Suspicious,
             "Tài liệu có đối tượng nhúng tự chạy khi mở: tài liệu bình thường hiếm khi cần.",
             "The document has an embedded object that refreshes itself as the file opens: ordinary documents rarely need it.",
         ));
@@ -325,13 +350,82 @@ pub(crate) mod tests {
         s.insert_str(at + 2, "\\bin0 ");
         let f = findings(s.as_bytes());
         assert_eq!(f[0].rule, "builtin.rtf_equation_editor");
-        assert_eq!(f[0].severity, Severity::Malware);
+        assert!(f[0].severity == Severity::Suspicious && !f[0].auto_quarantine);
+    }
+
+    /// An equation as Equation Editor stores it: header, MTEF 3, `x = 1` with a named font.
+    fn native(font: &[u8]) -> Vec<u8> {
+        let mut mtef = vec![3, 1, 1, 3, 10, 10, 1, 8, 2, 0];
+        mtef.extend_from_slice(font);
+        mtef.extend_from_slice(&[0, 2, 0x83, b'x', 0, 2, 0x86, b'=', 0, 2, 0x88, b'1', 0, 0, 0]);
+        let mut v = vec![28, 0, 0, 0, 2, 0, 0, 0];
+        v.extend_from_slice(&(mtef.len() as u32).to_le_bytes());
+        v.resize(28, 0);
+        v.extend_from_slice(&mtef);
+        v
+    }
+
+    fn object(clsid: [u8; 16], stream: &str, content: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        let mut c = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        c.set_storage_clsid("/", uuid::Uuid::from_bytes_le(clsid)).unwrap();
+        c.create_stream(format!("/{stream}")).unwrap().write_all(content).unwrap();
+        c.flush().unwrap();
+        c.into_inner().into_inner()
+    }
+
+    /// An embedded, ordinary equation (also a fuzz seed).
+    pub fn equation_object() -> Vec<u8> {
+        object(EQUATION_CLSIDS[0], "Equation Native", &native(b"Times New Roman"))
+    }
+
+    #[test]
+    fn real_equations_are_ordinary_documents() {
+        let good = equation_object();
+        assert!(findings(&rtf_with("Equation.3", &good, "")).is_empty(), "a paper with a formula");
+        assert!(ole_findings(&good).is_empty());
+        // The overflow: a font name far longer than Windows allows, even in a well-formed file.
+        let bad = object(EQUATION_CLSIDS[0], "Equation Native", &native(&[0x41; 48]));
+        assert_eq!(findings(&rtf_with("Equation.3", &bad, ""))[0].rule, "builtin.rtf_equation_editor");
+        assert_eq!(ole_findings(&bad)[0].rule, "builtin.rtf_equation_editor");
+        // A real equation Word would refresh by itself is not how Word writes one.
+        assert!(!findings(&rtf_with("Equation.3", &good, "\\objupdate")).is_empty());
+        // MathType is another program.
+        let mathtype = object([0x03, 0xCE, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46], "Equation Native", &native(b"Times"));
+        assert!(findings(&rtf_with("Equation.DSMT4", &mathtype, "")).is_empty());
+        // Text that only names the program.
+        assert!(findings(b"{\\rtf1 See Equation.3 below {\\object{\\*\\objclass Excel.Chart.8}{\\*\\objdata 0105}}}").is_empty());
+    }
+
+    #[test]
+    fn links_to_files_are_ordinary_links_to_the_web_are_not() {
+        let link = |target: &str| {
+            let mut v = vec![1, 0, 0, 2, 1, 0, 0, 0];
+            v.extend(target.encode_utf16().flat_map(|u| u.to_le_bytes()));
+            object(OLE2LINK_CLSID, "\u{1}Ole", &v)
+        };
+        // A range of a spreadsheet pasted as a link, on this computer and on the office's server.
+        for ok in ["C:\\Bao cao\\doanh thu.xlsx", "\\\\server\\ke toan\\2026.xlsx"] {
+            assert!(findings(&rtf_with("Excel.Sheet.12", &link(ok), "")).is_empty(), "{ok}");
+            assert!(ole_findings(&link(ok)).is_empty(), "{ok}");
+        }
+        assert_eq!(findings(&rtf_with("Word.Document.8", &link("http://198.51.100.7/a.hta"), ""))[0].rule, "builtin.rtf_ole2link");
+    }
+
+    #[test]
+    fn nested_objdata_costs_a_bounded_amount() {
+        let mut b = b"{\\rtf1".to_vec();
+        b.extend_from_slice(&b"\\objdata".repeat(1 << 20));
+        let t = std::time::Instant::now();
+        assert!(findings(&b).is_empty());
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 
     #[test]
     fn ole2link_with_auto_update_and_packaged_programs() {
         let mut link = Vec::new();
         link.extend_from_slice(&OLE2LINK_CLSID);
+        link.extend_from_slice(&URL_MONIKER);
         let f = findings(&rtf_with("Word.Document.8", &link, "\\objupdate"));
         assert!(f.iter().any(|f| f.rule == "builtin.rtf_ole2link"));
         let pkg = findings(&rtf_with("Package", b"\x02\x00invoice.pdf.exe\x00C:\\x\\invoice.pdf.exe\x00", ""));
@@ -340,21 +434,14 @@ pub(crate) mod tests {
 
     #[test]
     fn embedded_ole_objects_by_root_clsid() {
-        use std::io::Cursor;
-        let object = |clsid: [u8; 16]| {
-            let mut c = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
-            c.set_storage_clsid("/", uuid::Uuid::from_bytes_le(clsid)).unwrap();
-            c.create_stream("/\u{1}Ole10Native").unwrap();
-            c.flush().unwrap();
-            c.into_inner().into_inner()
-        };
-        let eq = ole_object_findings(&object(EQUATION_CLSIDS[0]));
+        let bad = |clsid| object(clsid, "\u{1}Ole10Native", b"\x02\x00not an equation");
+        let eq = ole_findings(&bad(EQUATION_CLSIDS[0]));
         assert_eq!(eq.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["builtin.rtf_equation_editor"]);
-        assert!(ole_object_findings(&object([7; 16])).is_empty());
+        assert!(ole_findings(&bad([7; 16])).is_empty());
         // Inside a .docx, as word/embeddings/oleObject1.bin, through the whole scan.
         let docx = crate::extract::tests::zip_of(&[
             ("[Content_Types].xml", br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#),
-            ("word/embeddings/oleObject1.bin", &object(EQUATION_CLSIDS[1])),
+            ("word/embeddings/oleObject1.bin", &bad(EQUATION_CLSIDS[1])),
         ]);
         let r = crate::scan_named("hop-dong.docx", &docx, None, None);
         assert!(r.findings.iter().any(|f| f.rule == "builtin.rtf_equation_editor"), "{:?}", r.findings);
@@ -374,12 +461,12 @@ pub(crate) mod tests {
         let mut linked = vec![1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         linked.extend_from_slice(&URL_MONIKER);
         linked.extend("http://198.51.100.7/x.doc".encode_utf16().flat_map(|u| u.to_le_bytes()));
-        let f = ole_document_findings(&xls(&linked));
+        let f = ole_findings(&xls(&linked));
         assert_eq!(f.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["builtin.rtf_ole2link"]);
         let r = crate::scan_named("bang-luong.xls", &xls(&linked), None, None);
-        assert_eq!(r.verdict, Some(Severity::Malware));
+        assert_eq!(r.verdict, Some(Severity::Suspicious));
         // An ordinary embedded chart: an \x01Ole stream with flags only.
-        assert!(ole_document_findings(&xls(&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])).is_empty());
+        assert!(ole_findings(&xls(&[1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])).is_empty());
     }
 
     #[test]
@@ -389,7 +476,7 @@ pub(crate) mod tests {
             ("word/afchunk.rtf", &rtf_with("Equation.3", b"", "")),
         ]);
         let r = crate::scan_named("bao-gia.docx", &docx, None, None);
-        assert_eq!(r.verdict, Some(Severity::Malware));
+        assert_eq!(r.verdict, Some(Severity::Suspicious));
     }
 
     #[test]

@@ -3,5 +3,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = genra_av_core::pdf::keys(data);
+    let _ = genra_av_core::pdf::findings(data);
 });

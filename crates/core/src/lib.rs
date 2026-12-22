@@ -99,7 +99,7 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
         extra.extend(rtf::findings(bytes));
     }
     if report.kind == extract::Kind::Ole {
-        extra.extend(rtf::ole_document_findings(bytes));
+        extra.extend(rtf::ole_findings(bytes));
     }
     extra.extend(pdf::findings(bytes));
     if report.kind == extract::Kind::Zip {
@@ -159,25 +159,15 @@ fn zip_findings(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputatio
 /// renders it as if it were the document) and embedded OLE objects, checked for the Equation
 /// Editor and OLE2Link like an RTF's objects.
 fn office_object_findings(bytes: &[u8]) -> Vec<Finding> {
-    let Ok(entries) = extract::zip_entries(bytes, ZIP_ENTRIES) else { return Vec::new() };
     let mut out: Vec<Finding> = Vec::new();
-    for e in entries {
-        let Some(data) = e.data else { continue };
-        let lower = e.name.to_ascii_lowercase();
-        let found = if rtf::is_rtf(&data) {
-            rtf::findings(&data)
-        } else if lower.ends_with(".bin") && lower != "vbaproject.bin" && data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-            // `zip_entries` gives base names: embedded objects are word/embeddings/oleObject1.bin and the like.
-            rtf::ole_object_findings(&data)
-        } else {
-            continue;
-        };
+    extract::office_objects(bytes, |data| {
+        let found = if rtf::is_rtf(data) { rtf::findings(data) } else { rtf::ole_findings(data) };
         for f in found {
             if !out.iter().any(|o| o.rule == f.rule) {
                 out.push(f);
             }
         }
-    }
+    });
     out
 }
 

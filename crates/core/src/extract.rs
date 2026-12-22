@@ -130,6 +130,25 @@ pub fn zip_entries(bytes: &[u8], max: usize) -> Result<Vec<ZipEntry>> {
     Ok(out)
 }
 
+/// Calls `f` with each part of an Office package that is itself an RTF document or an OLE2 file
+/// (an embedded object), whatever it is named, one at a time and on the usual budget. The VBA
+/// project is left out: [`facts`] reads it.
+pub fn office_objects(bytes: &[u8], mut f: impl FnMut(&[u8])) {
+    let Ok(mut ar) = open_zip(bytes) else { return };
+    let mut budget = Budget::new(ZIP_BUDGET);
+    for i in 0..ar.len() {
+        if name_at(&ar, i).to_ascii_lowercase().ends_with("vbaproject.bin") {
+            continue;
+        }
+        let Ok(head) = budget.head(&mut ar, i) else { continue };
+        if (head.starts_with(&OLE_MAGIC) || crate::rtf::is_rtf(&head))
+            && let Ok(data) = budget.read(&mut ar, i, 64 * 1024 * 1024)
+        {
+            f(&data);
+        }
+    }
+}
+
 // ---- zip reading shared with the cleaner ----
 
 /// Decompression budget for one input file.

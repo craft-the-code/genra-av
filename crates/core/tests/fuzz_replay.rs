@@ -37,7 +37,11 @@ fn run(target: &str, data: &[u8]) {
             }
         }
         "pdf" => {
-            let _ = genra_av_core::pdf::keys(data);
+            let _ = genra_av_core::pdf::findings(data);
+        }
+        "rtf" => {
+            let _ = genra_av_core::rtf::findings(data);
+            let _ = genra_av_core::rtf::ole_findings(data);
         }
         other => panic!("fuzz input for an unknown target: {other}"),
     }
