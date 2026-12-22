@@ -6,6 +6,15 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 ## [Unreleased]
 
 ### Added
+- Documents that run code without macros (detection stream, #48): an RTF reader for embedded
+  objects (`.rtf`, and `.doc` files that are really RTF), the RTF and OLE parts of `.docx`/`.xlsx`
+  files, and the objects in Office 97-2003 files. Suspicious: an Equation Editor object that holds
+  no well-formed equation (CVE-2017-11882), an object that loads from a web address (OLE2Link,
+  CVE-2017-0199), an embedded program, an object that refreshes itself on open. Real equations and
+  links to files on the computer or an office server are left alone.
+- PDF actions, counted like pdfid with `#xx` names decoded and compressed object streams opened.
+  Suspicious: Launch of a program, JavaScript that runs on open with no form to serve (printing
+  alone is fine), an attached program or script, and disguised action names.
 - Hash feeds (ADR 0004, 1b): URLhaus payloads with a named family and ThreatFox SHA-256 IOCs at
   confidence 75 or more join the untrusted ("Đáng ngờ") hash list on each rule-pack run
   (`scripts/abusech_feeds.py`, optional per feed). The trusted list is still graded from MalwareBazaar only.

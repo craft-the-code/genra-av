@@ -3,7 +3,7 @@
 //! guessing magic numbers. Run when a builder changes, then commit the files:
 //!   cargo test -p genra-av-core --lib write_fuzz_seeds -- --ignored
 
-use crate::{extract, heur, iso, pdf, pe};
+use crate::{extract, heur, iso, pdf, pe, rtf};
 use std::path::PathBuf;
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
@@ -51,6 +51,10 @@ fn write_fuzz_seeds() {
     put("ovba", "dir-container", &[0x01, 0x0f, 0xb0, 0x00, 0x41, 0x74, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74, 0x00, 0x65]);
     put("lnk", "hidden-cmd.lnk", &lnk);
     put("pe", "packed-injector.exe", &program);
+    let equation = rtf::tests::equation_object();
+    put("rtf", "equation.rtf", &rtf::tests::rtf_with("Equation.3", &equation, ""));
+    put("rtf", "equation.bin", &equation);
+    put("rtf", "package-auto-update.rtf", &rtf::tests::rtf_with("Package", b"\x02\x00a.pdf.exe\x00", "\\objupdate"));
     put("scan", "docm", &scan_seed(0, &docm));
     put("scan", "vbaProject.xls", &scan_seed(1, &vba));
     put("scan", "zip", &scan_seed(2, &zip));

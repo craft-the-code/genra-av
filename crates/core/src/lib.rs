@@ -14,6 +14,7 @@ pub mod pdf;
 pub mod pe;
 pub mod quarantine;
 pub mod reputation;
+pub mod rtf;
 pub mod rules;
 pub mod scanner;
 pub mod targets;
@@ -70,7 +71,7 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 2;
+pub const ENGINE: u32 = 3;
 
 /// Most entries looked at inside one plain zip, and how deep archives inside archives are opened.
 const ZIP_ENTRIES: usize = 2_000;
@@ -82,7 +83,7 @@ const PROGRAM_EXT: &[&str] = &["exe", "scr", "com", "pif", "cpl", "dll", "js", "
 /// by type, and what is inside a plain zip (each entry scanned the same way, a few levels deep).
 pub fn scan_named(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>) -> Report {
     // One YARA time budget for the file and every archive entry inside it.
-    yara::with_budget(|| scan_named_at(name, bytes, pack, reputation, 0))
+    yara::with_budget(|| extract::with_shared_budget(|| scan_named_at(name, bytes, pack, reputation, 0)))
 }
 
 fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>, depth: usize) -> Report {
@@ -94,8 +95,19 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
     extra.extend(heur::script_findings(name, bytes));
     extra.extend(heur::url_findings(name, bytes));
     extra.extend(heur::lnk_findings(bytes));
-    if report.kind == extract::Kind::Zip && !extract::is_office_package(bytes) {
-        extra.extend(zip_findings(bytes, pack, reputation, depth));
+    if rtf::is_rtf(bytes) {
+        extra.extend(rtf::findings(bytes));
+    }
+    if report.kind == extract::Kind::Ole {
+        extra.extend(rtf::ole_findings(bytes));
+    }
+    extra.extend(pdf::findings(bytes));
+    if report.kind == extract::Kind::Zip {
+        if extract::is_office_package(bytes) {
+            extra.extend(office_object_findings(bytes));
+        } else {
+            extra.extend(zip_findings(bytes, pack, reputation, depth));
+        }
     }
     report.findings.extend(extra);
     report.verdict = report.findings.iter().map(|f| f.severity).max();
@@ -109,6 +121,11 @@ fn zip_findings(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputatio
     let mut out = Vec::new();
     let Ok(entries) = extract::zip_entries(bytes, ZIP_ENTRIES) else { return out };
     for e in entries {
+        // Past the budget nothing more can be unpacked, and "cannot be read" would be said of
+        // documents that are fine.
+        if extract::shared_left() == 0 {
+            break;
+        }
         let ext = e.name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
         if e.encrypted {
             if PROGRAM_EXT.contains(&ext.as_str()) {
@@ -140,6 +157,22 @@ fn zip_findings(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputatio
             });
         }
     }
+    out
+}
+
+/// Parts of an Office Open XML file that run code without macros: an RTF chunk (`altChunk`, Word
+/// renders it as if it were the document) and embedded OLE objects, checked for the Equation
+/// Editor and OLE2Link like an RTF's objects.
+fn office_object_findings(bytes: &[u8]) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    extract::office_objects(bytes, |data| {
+        let found = if rtf::is_rtf(data) { rtf::findings(data) } else { rtf::ole_findings(data) };
+        for f in found {
+            if !out.iter().any(|o| o.rule == f.rule) {
+                out.push(f);
+            }
+        }
+    });
     out
 }
 

@@ -4,6 +4,8 @@
 //! Compressed object streams are opened too (Flate only, size-capped): modern PDFs keep most
 //! dictionaries there, and malware hides its actions there on purpose.
 
+use crate::rules::Severity;
+use crate::Finding;
 use serde::Serialize;
 use std::io::Read;
 
@@ -23,6 +25,10 @@ pub struct Keys {
     pub open_action: u32,
     pub additional_actions: u32,
     pub launch: u32,
+    /// `/Win` launch parameters: a program and its command line.
+    pub launch_win: u32,
+    /// `/JS` strings that only print the page (`this.print(true);`), as invoice and ticket systems write.
+    pub js_print: u32,
     pub embedded_file: u32,
     pub uri: u32,
     pub submit_form: u32,
@@ -81,12 +87,17 @@ fn count_names(b: &[u8], k: &mut Keys) {
             k.javascript += 1;
         } else if hit(b"JS") {
             k.js += 1;
+            if only_prints(&b[end..]) {
+                k.js_print += 1;
+            }
         } else if hit(b"OpenAction") {
             k.open_action += 1;
         } else if hit(b"AA") {
             k.additional_actions += 1;
         } else if hit(b"Launch") {
             k.launch += 1;
+        } else if hit(b"Win") {
+            k.launch_win += 1;
         } else if hit(b"EmbeddedFile") || hit(b"EmbeddedFiles") {
             k.embedded_file += 1;
         } else if hit(b"URI") {
@@ -108,6 +119,31 @@ fn count_names(b: &[u8], k: &mut Keys) {
             k.escaped_names += 1;
         }
     }
+}
+
+/// The string after `/JS` is a single call to `print` and nothing else.
+fn only_prints(after: &[u8]) -> bool {
+    let s = &after[..after.len().min(128)].trim_ascii_start();
+    let Some(s) = s.strip_prefix(b"(") else { return false };
+    let mut depth = 1;
+    let mut code = Vec::new();
+    for &c in s {
+        match c {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+        if c != b'\\' && !c.is_ascii_whitespace() {
+            code.push(c.to_ascii_lowercase());
+        }
+    }
+    let code = code.strip_prefix(b"this.").unwrap_or(&code);
+    let Some(args) = code.strip_prefix(b"print(").map(|a| a.strip_suffix(b";").unwrap_or(a)).and_then(|a| a.strip_suffix(b")")) else { return false };
+    // Printer settings only: words, quotes, commas, the braces and colons of `{bUI: true}`.
+    depth == 0 && args.iter().all(|c| c.is_ascii_alphanumeric() || b"'\"{}:,.".contains(c))
 }
 
 /// Distinct program-like names in `/F` and `/UF` strings (what Launch starts, what a file
@@ -135,7 +171,7 @@ fn program_targets(b: &[u8]) -> u32 {
 /// Inflated bodies of `/Type /ObjStm` streams (Flate only), within the budget.
 fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    let mut budget = INFLATE_BUDGET;
+    let mut budget = INFLATE_BUDGET.min(usize::try_from(crate::extract::shared_left()).unwrap_or(usize::MAX));
     let mut i = 0;
     for _ in 0..MAX_OBJSTM_TRIES {
         if out.len() >= MAX_OBJSTM {
@@ -158,6 +194,7 @@ fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
         let mut v = Vec::new();
         if z.read_to_end(&mut v).is_ok() || !v.is_empty() {
             budget = budget.saturating_sub(v.len());
+            crate::extract::shared_charge(v.len() as u64);
             out.push(v);
         }
         i = body + e;
@@ -181,6 +218,59 @@ pub fn keys(b: &[u8]) -> Keys {
         k.program_targets += program_targets(&s);
     }
     k
+}
+
+fn finding(rule: &str, vi: &str, en: &str) -> Finding {
+    Finding {
+        rule: rule.into(),
+        family: "pdf".into(),
+        severity: Severity::Suspicious,
+        message_vi: vi.into(),
+        message_en: Some(en.into()),
+        auto_quarantine: false,
+    }
+}
+
+/// What a PDF reader would do on its own, or with one click, that ordinary documents never ask for.
+/// Forms (`/AcroForm`) use JavaScript for field arithmetic, so JavaScript only counts against a
+/// document when it runs as the file opens and there is no form for it to serve.
+pub fn findings(b: &[u8]) -> Vec<Finding> {
+    if !is_pdf(b) {
+        return Vec::new();
+    }
+    let k = keys(b);
+    let scripted = k.js > k.js_print || (k.js == 0 && k.javascript > 0);
+    let mut out = Vec::new();
+    // Word and LaTeX write a link to another document as Launch too: it must name a program.
+    if k.launch > 0 && k.program_targets + k.launch_win > 0 {
+        out.push(finding(
+            "builtin.pdf_launch",
+            "Tệp PDF có lệnh chạy một chương trình trên máy (Launch): tài liệu bình thường không làm vậy.",
+            "The PDF asks the reader to run a program (Launch): ordinary documents do not.",
+        ));
+    }
+    if scripted && k.open_action + k.additional_actions > 0 && k.acroform == 0 {
+        out.push(finding(
+            "builtin.pdf_javascript_on_open",
+            "Tệp PDF chạy JavaScript ngay khi mở mà không có biểu mẫu nào cần đến: dấu hiệu tài liệu độc hại.",
+            "The PDF runs JavaScript as it opens, with no form that would need it: a sign of a malicious document.",
+        ));
+    }
+    if k.embedded_file > 0 && k.program_targets > 0 {
+        out.push(finding(
+            "builtin.pdf_embedded_program",
+            "Tệp PDF đính kèm một chương trình hoặc script: đừng mở tệp đính kèm.",
+            "The PDF carries a program or script as an attachment: do not open the attachment.",
+        ));
+    }
+    if k.escaped_names > 0 && (scripted || k.launch + k.open_action + k.additional_actions + k.embedded_file > 0) {
+        out.push(finding(
+            "builtin.pdf_hidden_names",
+            "Tệp PDF viết lệnh theo cách che giấu (tên mã hoá #xx): chỉ để qua mặt trình kiểm tra.",
+            "The PDF spells its actions in a disguised way (#xx-escaped names): only done to slip past scanners.",
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -217,6 +307,35 @@ pub(crate) mod tests {
         n(&b"(".repeat(20 << 20));
         n(&b")".repeat(1 << 20));
         assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn findings_need_actions_that_run_by_themselves() {
+        let rules = |b: &[u8]| findings(b).into_iter().map(|f| f.rule).collect::<Vec<_>>();
+        let on_open = b"%PDF-1.7\n1 0 obj <</Type/Catalog/OpenAction 2 0 R>> endobj 2 0 obj <</S/JavaScript/JS(this.exportDataObject())>> endobj";
+        assert_eq!(rules(on_open), ["builtin.pdf_javascript_on_open"]);
+        // A form that adds up its fields: JavaScript, but for the form.
+        let form = b"%PDF-1.7\n1 0 obj <</Type/Catalog/AcroForm 3 0 R/OpenAction 2 0 R>> endobj 2 0 obj <</S/JavaScript/JS(AFSimple_Calculate)>> endobj";
+        assert!(rules(form).is_empty());
+        let launch = b"%PDF-1.4\n1 0 obj <</S/Launch/Win<</F(cmd.exe)/P(/c calc)>>>> endobj";
+        assert_eq!(rules(launch), ["builtin.pdf_launch"]);
+        let attached = b"%PDF-1.4\n1 0 obj <</Type/EmbeddedFile>> endobj 2 0 obj <</Type/Filespec/F(invoice.js)/EF<</F 1 0 R>>>> endobj";
+        assert_eq!(rules(attached), ["builtin.pdf_embedded_program"]);
+        let hidden = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Open#41ction 2 0 R>> endobj 2 0 obj <</S/J#61vaScript/JS(x)>> endobj";
+        assert_eq!(rules(hidden), ["builtin.pdf_javascript_on_open", "builtin.pdf_hidden_names"]);
+        // An invoice that opens the print window, a manual that links to a file beside it, and a
+        // locked one-page bank statement with a link: all ordinary.
+        for ok in [
+            &b"%PDF-1.4\n1 0 obj <</Type/Catalog/OpenAction 2 0 R/Names<</JavaScript 3 0 R>>>> endobj 2 0 obj <</S/JavaScript/JS (this.print\\({bUI: true}\\);)>> endobj"[..],
+            b"%PDF-1.5\n1 0 obj <</S/Launch/F(phu-luc.docx)>> endobj",
+            b"%PDF-1.7\n1 0 obj <</Type/Page>> endobj 2 0 obj <</S/URI/URI(...)>> endobj trailer <</Encrypt 3 0 R>>",
+        ] {
+            assert!(rules(ok).is_empty(), "{}", String::from_utf8_lossy(ok));
+        }
+        let more = b"%PDF-1.4\n1 0 obj <</OpenAction<</S/JavaScript/JS(print();app.launchURL(x))>>>> endobj";
+        assert_eq!(rules(more), ["builtin.pdf_javascript_on_open"]);
+        let report = b"%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 3 0 obj <</S/URI/URI(https://example.org/report.html)>> endobj";
+        assert!(rules(report).is_empty());
     }
 
     #[test]
