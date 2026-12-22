@@ -26,6 +26,19 @@ cargo +nightly fuzz run scan seeds/scan -- -max_total_time=600 -rss_limit_mb=204
 --lib write_fuzz_seeds -- --ignored`), so the fuzzer starts inside each format instead of guessing
 magic numbers. libFuzzer keeps what it finds new in `corpus/` (ignored by Git).
 
+Without nightly, the same targets build on the pinned stable compiler, with coverage guidance and
+overflow checks but no AddressSanitizer (the readers have no `unsafe` code, so panics, hangs and
+memory growth are what matters):
+
+```bash
+cd fuzz
+RUSTFLAGS="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
+  -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table \
+  -Cdebug-assertions -Coverflow-checks" cargo build --release --target aarch64-apple-darwin
+mkdir -p corpus/scan
+target/aarch64-apple-darwin/release/scan corpus/scan seeds/scan -max_total_time=600 -rss_limit_mb=2048 -timeout=15
+```
+
 ## A crash
 
 1. `cargo +nightly fuzz fmt <target> artifacts/<target>/crash-...` shows the input; minimise it with
@@ -39,6 +52,5 @@ magic numbers. libFuzzer keeps what it finds new in `corpus/` (ignored by Git).
 
 ## In CI
 
-The `fuzz` job in `genra-av-stream-workflows.patch` (applied by Hoan over SSH) runs each target for
-five minutes, weekly and by hand, and uploads any crash as an artifact. Until it is applied, run the
-targets by hand before a release that touches a reader.
+Not run in CI yet: a scheduled job needs a workflow change, which Hoan pushes over SSH. Until then,
+run the targets by hand before a release that touches a reader.
