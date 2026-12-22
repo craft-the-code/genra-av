@@ -290,10 +290,10 @@ mod imp {
     /// MpCmdRun.exe when Defender is on; looked up once every ten minutes.
     pub fn mpcmdrun() -> Option<PathBuf> {
         let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, p)) = g.as_ref() {
-            if at.elapsed() < STATUS_TTL {
-                return p.clone();
-            }
+        if let Some((at, p)) = g.as_ref()
+            && at.elapsed() < STATUS_TTL
+        {
+            return p.clone();
         }
         let found = crate::proc::powershell(STATUS_SCRIPT, Duration::from_secs(30)).ok().and_then(|o| parse_status(&o.stdout)).and_then(|dir| {
             // The platform folder Defender updates itself into, then the one Windows ships.
