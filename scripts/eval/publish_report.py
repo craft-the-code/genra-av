@@ -42,6 +42,8 @@ def summary(r: dict, run: str, date: str) -> dict:
         "date": date,
         "run": run,
         "pack_published": r.get("pack_published", ""),
+        "engine_committed": r.get("engine_committed", ""),
+        "clean_pinned": r.get("clean_pinned", 0),
         "total": t,
         "by_type": r["by_type"],
         "clean": r["clean"],
