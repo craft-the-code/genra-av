@@ -171,7 +171,7 @@ fn program_targets(b: &[u8]) -> u32 {
 /// Inflated bodies of `/Type /ObjStm` streams (Flate only), within the budget.
 fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    let mut budget = INFLATE_BUDGET;
+    let mut budget = INFLATE_BUDGET.min(usize::try_from(crate::extract::shared_left()).unwrap_or(usize::MAX));
     let mut i = 0;
     for _ in 0..MAX_OBJSTM_TRIES {
         if out.len() >= MAX_OBJSTM {
@@ -194,6 +194,7 @@ fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
         let mut v = Vec::new();
         if z.read_to_end(&mut v).is_ok() || !v.is_empty() {
             budget = budget.saturating_sub(v.len());
+            crate::extract::shared_charge(v.len() as u64);
             out.push(v);
         }
         i = body + e;

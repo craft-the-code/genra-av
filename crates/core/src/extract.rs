@@ -151,6 +151,42 @@ pub fn office_objects(bytes: &[u8], mut f: impl FnMut(&[u8])) {
 
 // ---- zip reading shared with the cleaner ----
 
+/// Most bytes decompressed for one scanned file, everything inside it included. Each reader has a
+/// budget of its own, but a zip can hold thousands of small documents that each unpack to the limit.
+const SHARED_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
+
+thread_local! {
+    static SHARED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with one decompression budget for everything it reads on this thread. Nested calls
+/// keep the outer one; a panic clears it, since pooled threads are reused.
+pub(crate) fn with_shared_budget<T>(f: impl FnOnce() -> T) -> T {
+    if SHARED.get().is_some() {
+        return f();
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SHARED.set(None);
+        }
+    }
+    SHARED.set(Some(SHARED_BUDGET));
+    let _reset = Reset;
+    f()
+}
+
+/// What is left of the shared budget (no limit outside a scan).
+pub(crate) fn shared_left() -> u64 {
+    SHARED.get().unwrap_or(u64::MAX)
+}
+
+pub(crate) fn shared_charge(n: u64) {
+    if let Some(left) = SHARED.get() {
+        SHARED.set(Some(left.saturating_sub(n)));
+    }
+}
+
 /// Decompression budget for one input file.
 pub(crate) struct Budget {
     left: u64,
@@ -165,7 +201,7 @@ impl Budget {
     pub fn read(&mut self, ar: &mut ZipArchive<Cursor<&[u8]>>, i: usize, cap: u64) -> Result<Vec<u8>> {
         let f = ar.by_index(i)?;
         let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
-        let limit = cap.min(self.left);
+        let limit = cap.min(self.left).min(shared_left());
         ensure!(f.size() <= limit, "{name}: {} bytes is over the {limit}-byte budget", f.size());
         let mut buf = Vec::with_capacity(f.size() as usize);
         let read = f.take(limit + 1).read_to_end(&mut buf);
@@ -173,6 +209,7 @@ impl Budget {
         // part way must still cost what it made us decompress, or a package of many such members
         // keeps the scanner busy for free.
         self.left = self.left.saturating_sub(buf.len() as u64);
+        shared_charge(buf.len() as u64);
         read.with_context(|| format!("reading {name}"))?;
         ensure!(buf.len() as u64 <= limit, "{name}: decompresses past the {limit}-byte budget");
         Ok(buf)
@@ -527,6 +564,18 @@ fn read_stream(comp: &mut cfb::CompoundFile<Cursor<&[u8]>>, path: &Path, budget:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn one_scan_has_one_decompression_budget() {
+        let z = zip_of(&[("a.txt", &[b'a'; 1000]), ("b.txt", &[b'b'; 1000])]);
+        with_shared_budget(|| {
+            SHARED.set(Some(1500));
+            let got: Vec<bool> = zip_entries(&z, 10).unwrap().iter().map(|e| e.data.is_some()).collect();
+            assert_eq!(got, [true, false]);
+            assert_eq!(shared_left(), 500);
+        });
+        assert_eq!(shared_left(), u64::MAX, "cleared after the scan");
+    }
     use std::io::{Seek, Write};
     use zip::write::SimpleFileOptions;
 
