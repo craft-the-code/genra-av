@@ -3,9 +3,11 @@
 
 pub mod clean;
 pub mod extract;
+pub mod facts;
 pub mod heur;
 pub mod ovba;
 pub mod paths;
+pub mod pe;
 pub mod quarantine;
 pub mod reputation;
 pub mod rules;

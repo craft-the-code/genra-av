@@ -44,6 +44,9 @@ enum Cmd {
         #[arg(long)]
         defender: bool,
     },
+    /// Structural facts about files, one JSON line each, for rule work on samples that stay on a CI
+    /// runner: sections, entropy, imports, archive entry names, script flags. Never content.
+    Facts { paths: Vec<PathBuf> },
     /// Scan the places threats arrive: Downloads, Desktop, Documents, Zalo received files,
     /// Excel startup folders and removable drives. Remembers clean files between runs.
     QuickScan {
@@ -154,6 +157,19 @@ fn run() -> Result<bool> {
                 }
             }
             Ok(found)
+        }
+        Cmd::Facts { paths } => {
+            for root in &paths {
+                for entry in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+                    let name = entry.file_name().to_string_lossy();
+                    println!("{}", serde_json::to_string(&genra_av_core::facts::facts(&name, &bytes))?);
+                }
+            }
+            Ok(false)
         }
         Cmd::QuickScan { rules, pubkey, unsigned, quarantine, also } => {
             let pack = load_pack(rules.as_deref(), pubkey.as_deref(), unsigned, true)?;

@@ -1,0 +1,234 @@
+//! Structural facts about one file, for rule work on samples that only ever exist on a CI runner
+//! (docs/roadmap.md, "Detection stream": malware stays on GitHub runners). The detection report
+//! keeps these per missed sample, so a heuristic can be designed from what misses look like
+//! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
+//! no code, no names from inside a document beyond archive entry names.
+
+use crate::{extract, pe};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+/// Words whose presence (yes/no, never where or how often in the text) says what a script does.
+const SCRIPT_TOKENS: &[&str] = &[
+    "activexobject",
+    "wscript.shell",
+    "shell.application",
+    "createobject",
+    "getobject",
+    "msxml2.xmlhttp",
+    "winhttp",
+    "adodb.stream",
+    "scripting.filesystemobject",
+    "eval(",
+    "execute(",
+    "executeglobal",
+    "fromcharcode",
+    "string.fromcharcode",
+    "chrw(",
+    "chr(",
+    "unescape(",
+    "atob(",
+    "frombase64string",
+    "invoke-expression",
+    "iex",
+    "downloadstring",
+    "downloadfile",
+    "invoke-webrequest",
+    "start-bitstransfer",
+    "net.webclient",
+    "-encodedcommand",
+    "-enc ",
+    "-windowstyle hidden",
+    "-w hidden",
+    "bypass",
+    "add-mppreference",
+    "reflection.assembly",
+    "virtualalloc",
+    "powershell",
+    "cmd /c",
+    "cmd.exe",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "bitsadmin",
+    "certutil",
+    "curl ",
+    "schtasks",
+    "startup",
+    "currentversion\\run",
+    "http://",
+    "https://",
+    "\\\\",
+];
+
+#[derive(Debug, Serialize)]
+pub struct ZipName {
+    pub name: String,
+    pub size: u64,
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Text {
+    pub lines: usize,
+    pub longest_line: usize,
+    /// Share of characters that are letters or digits, 0 to 1.
+    pub alnum: f32,
+    /// Longest run without spaces, quotes or separators (encoded payloads make long ones).
+    pub longest_token: usize,
+    pub tokens: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Facts {
+    pub sha256: String,
+    pub size: u64,
+    pub ext: String,
+    /// What the first bytes say: ole, zip, pe, pdf, rar, 7z, iso, gzip, cab, lnk, text, other.
+    pub magic: &'static str,
+    pub entropy: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pe: Option<pe::Pe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zip: Vec<ZipName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
+}
+
+pub fn magic(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        "ole"
+    } else if b.starts_with(b"PK\x03\x04") || b.starts_with(b"PK\x05\x06") {
+        "zip"
+    } else if pe::is_pe(b) {
+        "pe"
+    } else if b.starts_with(b"MZ") {
+        "mz"
+    } else if b.starts_with(b"%PDF") || b.get(..1024).is_some_and(|h| memchr::memmem::find(h, b"%PDF-").is_some()) {
+        "pdf"
+    } else if b.starts_with(b"Rar!\x1a\x07") {
+        "rar"
+    } else if b.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        "7z"
+    } else if b.get(0x8001..0x8006) == Some(b"CD001") || b.get(0x9001..0x9006) == Some(b"CD001") {
+        "iso"
+    } else if b.starts_with(&[0x1f, 0x8b]) {
+        "gzip"
+    } else if b.starts_with(b"MSCF") {
+        "cab"
+    } else if b.starts_with(&[0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0]) {
+        "lnk"
+    } else if looks_like_text(b) {
+        "text"
+    } else {
+        "other"
+    }
+}
+
+fn looks_like_text(b: &[u8]) -> bool {
+    let head = &b[..b.len().min(4096)];
+    if head.is_empty() {
+        return false;
+    }
+    if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    let bad = head.iter().filter(|&&c| c < 0x09 || (0x0e..0x20).contains(&c)).count();
+    bad * 100 < head.len()
+}
+
+fn text_facts(b: &[u8]) -> Text {
+    let t = if b.starts_with(&[0xFF, 0xFE]) {
+        let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u)
+    } else {
+        String::from_utf8_lossy(b).into_owned()
+    };
+    let lower = t.to_lowercase();
+    let mut lines = 0;
+    let mut longest_line = 0;
+    for l in t.lines() {
+        lines += 1;
+        longest_line = longest_line.max(l.chars().count());
+    }
+    let chars = t.chars().count().max(1);
+    let alnum = t.chars().filter(|c| c.is_alphanumeric()).count();
+    let longest_token = t
+        .split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ';' || c == '(' || c == ')' || c == ',')
+        .map(|w| w.len())
+        .max()
+        .unwrap_or(0);
+    let tokens = SCRIPT_TOKENS
+        .iter()
+        .copied()
+        .filter(|k| {
+            if *k == "iex" {
+                // A whole word only: "iex" is inside many ordinary words.
+                lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| w == "iex")
+            } else {
+                lower.contains(k)
+            }
+        })
+        .collect();
+    Text {
+        lines,
+        longest_line,
+        alnum: ((alnum as f64 / chars as f64) * 100.0).round() as f32 / 100.0,
+        longest_token,
+        tokens,
+    }
+}
+
+pub fn facts(name: &str, b: &[u8]) -> Facts {
+    let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
+    let m = magic(b);
+    let zip = if m == "zip" {
+        extract::zip_entries(b, 50)
+            .map(|v| {
+                v.into_iter()
+                    .map(|e| ZipName { size: e.data.as_ref().map(|d| d.len() as u64).unwrap_or(0), name: e.name, encrypted: e.encrypted })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Facts {
+        sha256: hex::encode(Sha256::digest(b)),
+        size: b.len() as u64,
+        ext,
+        magic: m,
+        entropy: pe::entropy(&b[..b.len().min(8 << 20)]),
+        pe: if m == "pe" { pe::parse(b) } else { None },
+        zip,
+        text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magic_names_common_containers() {
+        assert_eq!(magic(b"%PDF-1.7\n"), "pdf");
+        assert_eq!(magic(b"Rar!\x1a\x07\x01\x00"), "rar");
+        assert_eq!(magic(b"7z\xbc\xaf\x27\x1c\x00\x04"), "7z");
+        assert_eq!(magic(b"var a = 1;\r\n"), "text");
+        assert_eq!(magic(&[0u8, 1, 2, 3, 4, 5]), "other");
+        let mut iso = vec![0u8; 0x8006];
+        iso[0x8001..0x8006].copy_from_slice(b"CD001");
+        assert_eq!(magic(&iso), "iso");
+    }
+
+    #[test]
+    fn script_facts_are_flags_not_content() {
+        let f = facts("a.js", b"var s = new ActiveXObject('WScript.Shell'); s.Run('powershell -w hidden IEX ...');");
+        let t = f.text.unwrap();
+        assert!(t.tokens.contains(&"activexobject") && t.tokens.contains(&"wscript.shell") && t.tokens.contains(&"iex"));
+        assert!(t.tokens.contains(&"-w hidden"));
+        assert!(!t.tokens.contains(&"http://"));
+        let plain = facts("a.txt", b"the index of experience");
+        assert!(!plain.text.unwrap().tokens.contains(&"iex"));
+    }
+}
