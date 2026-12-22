@@ -241,11 +241,10 @@ mod ooxml {
             let name = &pkg.names[i];
             opc::relationships(&xml, |r| {
                 let kind = r.kind_name();
-                if let Some(label) = vba_rel_label(&kind) {
-                    if !r.external {
+                if let Some(label) = vba_rel_label(&kind)
+                    && !r.external {
                         doomed.entry(opc::resolve(&source, &r.target)).or_insert(label);
                     }
-                }
                 if kind.contains("macrosheet") {
                     problems.push(format!("Excel 4.0 macro sheet relationship {} in {name}", r.id));
                 }

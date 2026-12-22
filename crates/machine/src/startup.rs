@@ -259,12 +259,11 @@ pub fn persistence() -> Vec<Persist> {
             };
             let mut target = r.target.clone();
             let mut command = r.command.clone();
-            if let Some(f) = file.as_ref().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))) {
-                if let Some(l) = std::fs::read(f).ok().and_then(|b| genra_av_core::heur::parse_lnk(&b)) {
+            if let Some(f) = file.as_ref().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+                && let Some(l) = std::fs::read(f).ok().and_then(|b| genra_av_core::heur::parse_lnk(&b)) {
                     command = format!("\"{}\" {}", l.target, l.arguments).trim_end().to_string();
                     target = (!l.target.is_empty()).then(|| PathBuf::from(expand_env(&l.target, |k| std::env::var(k).ok())));
                 }
-            }
             Some(Persist { id: r.id, name: r.name, scope: r.scope, kind, target, command, file })
         })
         .collect()

@@ -3,6 +3,7 @@ name = "genra-av-app"
 description = "Genra AV desktop app (Tauri 2)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true

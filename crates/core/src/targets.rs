@@ -140,11 +140,10 @@ pub fn full_scan_skip() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if cfg!(windows) {
         for var in ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-            if let Some(p) = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
-                if !out.contains(&p) {
+            if let Some(p) = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
+                && !out.contains(&p) {
                     out.push(p);
                 }
-            }
         }
     }
     out

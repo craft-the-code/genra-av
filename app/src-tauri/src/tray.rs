@@ -88,8 +88,8 @@ pub fn on_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     }
     api.prevent_close();
     let _ = window.hide();
-    if let Some(items) = app.try_state::<Items>() {
-        if !items.told.swap(true, Ordering::SeqCst) {
+    if let Some(items) = app.try_state::<Items>()
+        && !items.told.swap(true, Ordering::SeqCst) {
             let lang = app.state::<crate::AppState>().lang();
             let (title, body) = if lang == "en" {
                 ("Genra AV is still guarding", "It keeps checking new files in Downloads, Zalo and USB sticks. Quit from the tray icon.")
@@ -99,7 +99,6 @@ pub fn on_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
             use tauri_plugin_notification::NotificationExt;
             let _ = app.notification().builder().title(title).body(body).show();
         }
-    }
 }
 
 /// Started by the login item: stay in the tray.

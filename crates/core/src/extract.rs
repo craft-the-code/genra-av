@@ -262,8 +262,8 @@ fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Re
         if opc::rels_source(part).is_some() || part == "xl/workbook.xml" {
             // Small XML parts, read with their own small budget so they can neither starve the
             // VBA search of the shared one nor be used to keep the scanner decompressing.
-            if let Ok(xml) = meta.read(&mut ar, i, META_PART_CAP) {
-                if let Some(text) = xml_text(&xml) {
+            if let Ok(xml) = meta.read(&mut ar, i, META_PART_CAP)
+                && let Some(text) = xml_text(&xml) {
                     if part == "xl/workbook.xml" {
                         for n in opc::auto_run_names(&text).unwrap_or_default() {
                             f.xlm.push(format!("defined name {n} (runs a macro on open/close)"));
@@ -276,7 +276,6 @@ fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Re
                         });
                     }
                 }
-            }
         }
         let claimed = part.ends_with("vbaproject.bin") || types.as_ref().and_then(|t| t.type_of(part)).is_some_and(is_vba_project_type);
         // A password-protected member of a plain zip cannot be read, and that alone says nothing
@@ -388,10 +387,10 @@ pub(crate) fn is_remote(target: &str) -> bool {
 /// vbaProject.bin, whatever it is named, as opposed to a document that contains one.
 pub(crate) fn is_bare_vba_project(bytes: &[u8]) -> bool {
     let Ok(comp) = cfb::CompoundFile::open(Cursor::new(bytes)) else { return false };
-    let found = comp.walk().any(|e| {
+    
+    comp.walk().any(|e| {
         e.is_stream() && e.name().eq_ignore_ascii_case("dir") && e.path().parent().and_then(Path::parent) == Some(Path::new("/"))
-    });
-    found
+    })
 }
 
 fn ole_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) {
