@@ -1,0 +1,42 @@
+# Fuzzing the parsers
+
+Genra reads files that attackers write. Every reader of untrusted bytes has a fuzz target in
+[`fuzz/`](../../fuzz), run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer,
+nightly toolchain). The directory is outside the main workspace so stable builds never need nightly.
+
+| Target | What it reaches |
+|---|---|
+| `scan` | The whole engine on one file, as the app reads it; the first byte picks the file name, so the checks that read the extension run too. Also `genra-av facts`. |
+| `office` | OLE2 and OOXML: VBA extraction (MS-OVBA, nested packages, remote templates, XLM) and the cleaner that rewrites the file. |
+| `pe` | The Windows program reader: headers, sections, imports, resources, overlay. |
+| `ovba` | MS-OVBA decompression and the `dir` stream's module records. |
+| `lnk` | Windows shortcuts. |
+
+## Run
+
+```bash
+cargo install cargo-fuzz
+cd fuzz
+cargo +nightly fuzz run scan seeds/scan -- -max_total_time=600 -rss_limit_mb=2048
+```
+
+`seeds/<target>/` holds starting files written by the unit-test builders (`cargo test -p genra-av-core
+--lib write_fuzz_seeds -- --ignored`), so the fuzzer starts inside each format instead of guessing
+magic numbers. libFuzzer keeps what it finds new in `corpus/` (ignored by Git).
+
+## A crash
+
+1. `cargo +nightly fuzz fmt <target> artifacts/<target>/crash-...` shows the input; minimise it with
+   `cargo +nightly fuzz tmin <target> artifacts/<target>/crash-...`.
+2. Fix the reader. Every offset is checked against the file, every count has a cap, and a part that
+   cannot be read ends that part of the reading, never the scan (an unreadable Office file is reported
+   as unreadable, never as clean).
+3. Copy the minimised input to `fuzz/regressions/<target>/` with a name saying what it was.
+   `crates/core/tests/fuzz_replay.rs` replays seeds and regressions (and their prefixes) in the
+   ordinary `cargo test` on stable, so the fix stays fixed on every pull request.
+
+## In CI
+
+The `fuzz` job in `genra-av-stream-workflows.patch` (applied by Hoan over SSH) runs each target for
+five minutes, weekly and by hand, and uploads any crash as an artifact. Until it is applied, run the
+targets by hand before a release that touches a reader.

@@ -1,0 +1,68 @@
+//! Replays the fuzz seeds and every kept crash (fuzz/seeds, fuzz/regressions) through the same entry
+//! points as the fuzz targets, on the stable toolchain, in the ordinary `cargo test`. A crash the
+//! fuzzer found goes into fuzz/regressions/<target>/ with its fix, and stays fixed.
+
+use std::path::{Path, PathBuf};
+
+const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin"];
+
+fn run(target: &str, data: &[u8]) {
+    match target {
+        "scan" => {
+            let Some((&pick, rest)) = data.split_first() else { return };
+            let name = NAMES[pick as usize % NAMES.len()];
+            let _ = genra_av_core::scan_named(name, rest, None, None);
+            let _ = genra_av_core::facts::facts(name, rest);
+        }
+        "office" => {
+            let _ = genra_av_core::extract::facts(data);
+            let _ = genra_av_core::clean::clean(data);
+        }
+        "pe" => {
+            let _ = genra_av_core::pe::parse(data);
+        }
+        "ovba" => {
+            if let Ok(dir) = genra_av_core::ovba::decompress(data) {
+                let _ = genra_av_core::ovba::modules(&dir);
+            }
+            let _ = genra_av_core::ovba::modules(data);
+        }
+        "lnk" => {
+            let _ = genra_av_core::heur::parse_lnk(data);
+            let _ = genra_av_core::heur::lnk_findings(data);
+        }
+        other => panic!("fuzz input for an unknown target: {other}"),
+    }
+}
+
+fn files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(targets) = std::fs::read_dir(dir) else { return out };
+    for t in targets.flatten() {
+        let name = t.file_name().to_string_lossy().into_owned();
+        for f in std::fs::read_dir(t.path()).into_iter().flatten().flatten() {
+            if f.path().is_file() && !f.file_name().to_string_lossy().starts_with('.') {
+                out.push((name.clone(), f.path()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn fuzz_seeds_and_regressions_do_not_panic() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz");
+    let mut all = files(&root.join("seeds"));
+    all.extend(files(&root.join("regressions")));
+    assert!(all.len() >= 10, "fuzz seeds missing: run write_fuzz_seeds (crates/core/src/fuzz_seeds.rs)");
+    for (target, path) in all {
+        let data = std::fs::read(&path).unwrap();
+        // Also every prefix of small inputs: truncation is the cheapest malformation there is.
+        run(&target, &data);
+        if data.len() <= 4096 {
+            for cut in (0..data.len()).step_by(7) {
+                run(&target, &data[..cut]);
+            }
+        }
+    }
+}

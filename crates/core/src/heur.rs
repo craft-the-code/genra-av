@@ -324,7 +324,7 @@ pub fn lnk_findings(bytes: &[u8]) -> Vec<Finding> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn rules(v: Vec<Finding>) -> Vec<String> {
@@ -359,7 +359,7 @@ mod tests {
         assert!(script_findings("notes.txt", dropper).is_empty(), "not a script type");
     }
 
-    fn lnk(flags: u32, relative: &str, args: &str) -> Vec<u8> {
+    pub(crate) fn lnk(flags: u32, relative: &str, args: &str) -> Vec<u8> {
         let mut b = vec![0x4C, 0, 0, 0];
         b.extend(LNK_CLSID);
         b.extend((flags | 0x80).to_le_bytes());
