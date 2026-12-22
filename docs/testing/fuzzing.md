@@ -11,6 +11,8 @@ nightly toolchain). The directory is outside the main workspace so stable builds
 | `pe` | The Windows program reader: headers, sections, imports, resources, overlay. |
 | `ovba` | MS-OVBA decompression and the `dir` stream's module records. |
 | `lnk` | Windows shortcuts. |
+| `iso` | Disk images: the ISO 9660 / Joliet directory walk and each entry's range. |
+| `pdf` | PDF action counting, `#xx`-escaped names and Flate object streams. |
 
 ## Run
 

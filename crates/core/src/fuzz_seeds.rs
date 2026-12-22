@@ -3,7 +3,7 @@
 //! guessing magic numbers. Run when a builder changes, then commit the files:
 //!   cargo test -p genra-av-core --lib write_fuzz_seeds -- --ignored
 
-use crate::{extract, heur, pe};
+use crate::{extract, heur, iso, pdf, pe};
 use std::path::PathBuf;
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
@@ -37,6 +37,15 @@ fn write_fuzz_seeds() {
     );
     let js = b"var s='';for(var i=0;i<9;i++){s+=String.fromCharCode(65+i)};eval(s);new ActiveXObject('WScript.Shell')";
 
+    let image = iso::tests::image(&[("INVOICE.LNK", &lnk, false), ("UPDATE.DLL", &program, true)], &[("README.TXT", b"hello")]);
+    let mut doc = b"%PDF-1.7\n1 0 obj <</Type/Catalog/OpenAction 2 0 R/Names<</J#61vaScript 3 0 R>>>> endobj\n".to_vec();
+    doc.extend_from_slice(b"4 0 obj <</Type/ObjStm/N 1/First 4/Filter/FlateDecode>>\nstream\n");
+    doc.extend_from_slice(&pdf::tests::deflate(b"2 0 obj <</S/Launch/F(cmd.exe)>> endobj"));
+    doc.extend_from_slice(b"\nendstream endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n");
+
+    put("iso", "lnk-and-hidden-dll.iso", &image);
+    put("pdf", "launch-in-objstm.pdf", &doc);
+    put("scan", "iso", &scan_seed(12, &image));
     put("office", "vbaProject.bin", &vba);
     put("office", "remote-template.docm", &docm);
     put("ovba", "dir-container", &[0x01, 0x0f, 0xb0, 0x00, 0x41, 0x74, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74, 0x00, 0x65]);

@@ -4,7 +4,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin"];
+const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso"];
 
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, rest)) = data.split_first() else { return };

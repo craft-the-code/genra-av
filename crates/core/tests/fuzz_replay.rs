@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin"];
+const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso"];
 
 fn run(target: &str, data: &[u8]) {
     match target {
@@ -30,6 +30,14 @@ fn run(target: &str, data: &[u8]) {
         "lnk" => {
             let _ = genra_av_core::heur::parse_lnk(data);
             let _ = genra_av_core::heur::lnk_findings(data);
+        }
+        "iso" => {
+            for e in genra_av_core::iso::list(data) {
+                let _ = &data[e.offset..e.offset + e.size];
+            }
+        }
+        "pdf" => {
+            let _ = genra_av_core::pdf::keys(data);
         }
         other => panic!("fuzz input for an unknown target: {other}"),
     }
