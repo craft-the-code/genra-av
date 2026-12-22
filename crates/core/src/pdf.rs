@@ -4,6 +4,8 @@
 //! Compressed object streams are opened too (Flate only, size-capped): modern PDFs keep most
 //! dictionaries there, and malware hides its actions there on purpose.
 
+use crate::rules::Severity;
+use crate::Finding;
 use serde::Serialize;
 use std::io::Read;
 
@@ -183,6 +185,67 @@ pub fn keys(b: &[u8]) -> Keys {
     k
 }
 
+fn finding(rule: &str, vi: &str, en: &str) -> Finding {
+    Finding {
+        rule: rule.into(),
+        family: "pdf".into(),
+        severity: Severity::Suspicious,
+        message_vi: vi.into(),
+        message_en: Some(en.into()),
+        auto_quarantine: false,
+    }
+}
+
+/// What a PDF reader would do on its own, or with one click, that ordinary documents never ask for.
+/// Forms (`/AcroForm`) use JavaScript for field arithmetic, so JavaScript only counts against a
+/// document when it runs as the file opens and there is no form for it to serve.
+pub fn findings(b: &[u8]) -> Vec<Finding> {
+    if !is_pdf(b) {
+        return Vec::new();
+    }
+    let k = keys(b);
+    let scripted = k.javascript + k.js > 0;
+    let mut out = Vec::new();
+    if k.launch > 0 {
+        out.push(finding(
+            "builtin.pdf_launch",
+            "Tệp PDF có lệnh mở chương trình khác trên máy (Launch): tài liệu bình thường không làm vậy.",
+            "The PDF asks the reader to start another program (Launch): ordinary documents never do.",
+        ));
+    }
+    if scripted && k.open_action + k.additional_actions > 0 && k.acroform == 0 {
+        out.push(finding(
+            "builtin.pdf_javascript_on_open",
+            "Tệp PDF chạy JavaScript ngay khi mở mà không có biểu mẫu nào cần đến: dấu hiệu tài liệu độc hại.",
+            "The PDF runs JavaScript as it opens, with no form that would need it: a sign of a malicious document.",
+        ));
+    }
+    if k.embedded_file > 0 && k.program_targets > 0 {
+        out.push(finding(
+            "builtin.pdf_embedded_program",
+            "Tệp PDF đính kèm một chương trình hoặc script: đừng mở tệp đính kèm.",
+            "The PDF carries a program or script as an attachment: do not open the attachment.",
+        ));
+    }
+    // A one-page document whose only job is a link, encrypted with no password so the reader opens
+    // it but a scanner sees no address: the shape of the link-phishing PDFs measured on 22/12.
+    if k.pages <= 1 && k.objects <= 40 && k.uri > 0 && k.encrypt > 0 {
+        out.push(finding(
+            "builtin.pdf_hidden_link_lure",
+            "Tệp PDF một trang chỉ để dẫn tới một đường link, và giấu đường link đó đi: dấu hiệu lừa đảo.",
+            "A one-page PDF that exists to send you to a link, and hides the link from scanners: a phishing sign.",
+        ));
+    }
+    if k.escaped_names > 0 && (scripted || k.launch + k.open_action + k.additional_actions + k.embedded_file > 0) {
+        out.push(finding(
+            "builtin.pdf_hidden_names",
+            "Tệp PDF viết lệnh theo cách che giấu (tên mã hoá #xx): chỉ để qua mặt trình kiểm tra.",
+            "The PDF spells its actions in a disguised way (#xx-escaped names): only done to slip past scanners.",
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -217,6 +280,26 @@ pub(crate) mod tests {
         n(&b"(".repeat(20 << 20));
         n(&b")".repeat(1 << 20));
         assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn findings_need_actions_that_run_by_themselves() {
+        let rules = |b: &[u8]| findings(b).into_iter().map(|f| f.rule).collect::<Vec<_>>();
+        let on_open = b"%PDF-1.7\n1 0 obj <</Type/Catalog/OpenAction 2 0 R>> endobj 2 0 obj <</S/JavaScript/JS(this.exportDataObject())>> endobj";
+        assert_eq!(rules(on_open), ["builtin.pdf_javascript_on_open"]);
+        // A form that adds up its fields: JavaScript, but for the form.
+        let form = b"%PDF-1.7\n1 0 obj <</Type/Catalog/AcroForm 3 0 R/OpenAction 2 0 R>> endobj 2 0 obj <</S/JavaScript/JS(AFSimple_Calculate)>> endobj";
+        assert!(rules(form).is_empty());
+        let launch = b"%PDF-1.4\n1 0 obj <</S/Launch/Win<</F(cmd.exe)/P(/c calc)>>>> endobj";
+        assert_eq!(rules(launch), ["builtin.pdf_launch"]);
+        let attached = b"%PDF-1.4\n1 0 obj <</Type/EmbeddedFile>> endobj 2 0 obj <</Type/Filespec/F(invoice.js)/EF<</F 1 0 R>>>> endobj";
+        assert_eq!(rules(attached), ["builtin.pdf_embedded_program"]);
+        let hidden = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Open#41ction 2 0 R>> endobj 2 0 obj <</S/J#61vaScript/JS(x)>> endobj";
+        assert_eq!(rules(hidden), ["builtin.pdf_javascript_on_open", "builtin.pdf_hidden_names"]);
+        let lure = b"%PDF-1.7\n1 0 obj <</Type/Page>> endobj 2 0 obj <</S/URI/URI(...)>> endobj trailer <</Encrypt 3 0 R>>";
+        assert_eq!(rules(lure), ["builtin.pdf_hidden_link_lure"]);
+        let report = b"%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 3 0 obj <</S/URI/URI(https://example.org/report.html)>> endobj";
+        assert!(rules(report).is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod pdf;
 pub mod pe;
 pub mod quarantine;
 pub mod reputation;
+pub mod rtf;
 pub mod rules;
 pub mod scanner;
 pub mod targets;
@@ -70,7 +71,7 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 2;
+pub const ENGINE: u32 = 3;
 
 /// Most entries looked at inside one plain zip, and how deep archives inside archives are opened.
 const ZIP_ENTRIES: usize = 2_000;
@@ -94,8 +95,19 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
     extra.extend(heur::script_findings(name, bytes));
     extra.extend(heur::url_findings(name, bytes));
     extra.extend(heur::lnk_findings(bytes));
-    if report.kind == extract::Kind::Zip && !extract::is_office_package(bytes) {
-        extra.extend(zip_findings(bytes, pack, reputation, depth));
+    if rtf::is_rtf(bytes) {
+        extra.extend(rtf::findings(bytes));
+    }
+    if report.kind == extract::Kind::Ole {
+        extra.extend(rtf::ole_document_findings(bytes));
+    }
+    extra.extend(pdf::findings(bytes));
+    if report.kind == extract::Kind::Zip {
+        if extract::is_office_package(bytes) {
+            extra.extend(office_object_findings(bytes));
+        } else {
+            extra.extend(zip_findings(bytes, pack, reputation, depth));
+        }
     }
     report.findings.extend(extra);
     report.verdict = report.findings.iter().map(|f| f.severity).max();
@@ -138,6 +150,32 @@ fn zip_findings(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputatio
                 message_en: f.message_en.map(|m| format!("Inside the archive, {}: {m}", e.name)),
                 auto_quarantine: f.auto_quarantine,
             });
+        }
+    }
+    out
+}
+
+/// Parts of an Office Open XML file that run code without macros: an RTF chunk (`altChunk`, Word
+/// renders it as if it were the document) and embedded OLE objects, checked for the Equation
+/// Editor and OLE2Link like an RTF's objects.
+fn office_object_findings(bytes: &[u8]) -> Vec<Finding> {
+    let Ok(entries) = extract::zip_entries(bytes, ZIP_ENTRIES) else { return Vec::new() };
+    let mut out: Vec<Finding> = Vec::new();
+    for e in entries {
+        let Some(data) = e.data else { continue };
+        let lower = e.name.to_ascii_lowercase();
+        let found = if rtf::is_rtf(&data) {
+            rtf::findings(&data)
+        } else if lower.ends_with(".bin") && lower != "vbaproject.bin" && data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+            // `zip_entries` gives base names: embedded objects are word/embeddings/oleObject1.bin and the like.
+            rtf::ole_object_findings(&data)
+        } else {
+            continue;
+        };
+        for f in found {
+            if !out.iter().any(|o| o.rule == f.rule) {
+                out.push(f);
+            }
         }
     }
     out
