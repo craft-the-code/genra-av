@@ -119,7 +119,7 @@ pub fn zip_entries(bytes: &[u8], max: usize) -> Result<Vec<ZipEntry>> {
     for i in 0..ar.len().min(max) {
         let (name, encrypted, is_dir) = {
             let f = ar.by_index_raw(i)?;
-            (f.name().to_string(), f.encrypted(), f.is_dir())
+            (f.name().map(|n| n.into_owned()).unwrap_or_default(), f.encrypted(), f.is_dir())
         };
         if is_dir {
             continue;
@@ -145,7 +145,7 @@ impl Budget {
     /// Whole member `i`, at most `cap` bytes; over the cap or the budget is an error.
     pub fn read(&mut self, ar: &mut ZipArchive<Cursor<&[u8]>>, i: usize, cap: u64) -> Result<Vec<u8>> {
         let f = ar.by_index(i)?;
-        let name = f.name().to_string();
+        let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
         let limit = cap.min(self.left);
         ensure!(f.size() <= limit, "{name}: {} bytes is over the {limit}-byte budget", f.size());
         let mut buf = Vec::with_capacity(f.size() as usize);
@@ -198,9 +198,12 @@ pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
     let mut spans = Vec::with_capacity(ar.len());
     for i in 0..ar.len() {
         let f = ar.by_index_raw(i)?;
-        ensure!(seen.insert(opc::part_name(f.name())), "zip has two entries named {}", f.name());
-        let end = f.data_start().checked_add(f.compressed_size()).context("zip entry size overflows")?;
-        ensure!(end <= bytes.len() as u64, "zip entry {} runs past the end of the file", f.name());
+        // Every name must decode: the readers below look entries up by name.
+        let name = f.name().context("zip entry name cannot be read")?.into_owned();
+        ensure!(seen.insert(opc::part_name(&name)), "zip has two entries named {name}");
+        let start = f.data_start().context("zip entry has no data offset")?;
+        let end = start.checked_add(f.compressed_size()).context("zip entry size overflows")?;
+        ensure!(end <= bytes.len() as u64, "zip entry {name} runs past the end of the file");
         spans.push((f.header_start(), end));
     }
     spans.sort_unstable();
@@ -233,8 +236,13 @@ fn central_directory_count(bytes: &[u8]) -> Option<u64> {
 }
 
 /// The `[Content_Types].xml` member, found case-insensitively.
+/// Entry `i`'s name; empty when it cannot be read (open_zip refuses such archives anyway).
+pub(crate) fn name_at(ar: &ZipArchive<Cursor<&[u8]>>, i: usize) -> String {
+    ar.name_for_index(i).and_then(|r| r.ok()).map(|n| n.into_owned()).unwrap_or_default()
+}
+
 pub(crate) fn content_types_index(ar: &ZipArchive<Cursor<&[u8]>>) -> Option<usize> {
-    (0..ar.len()).find(|&i| ar.name_for_index(i).is_some_and(|n| n.eq_ignore_ascii_case(CONTENT_TYPES)))
+    (0..ar.len()).find(|&i| name_at(ar, i).eq_ignore_ascii_case(CONTENT_TYPES))
 }
 
 /// Content type of a VBA project part.
@@ -245,7 +253,7 @@ pub(crate) fn is_vba_project_type(ct: &str) -> bool {
 fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Result<()> {
     let mut ar = open_zip(bytes)?;
     let mut meta = Budget::new(META_BUDGET);
-    let parts: Vec<String> = (0..ar.len()).map(|i| opc::part_name(ar.name_for_index(i).unwrap_or_default())).collect();
+    let parts: Vec<String> = (0..ar.len()).map(|i| opc::part_name(&name_at(&ar, i))).collect();
     let present: HashSet<String> = parts.iter().cloned().collect();
     let types = match content_types_index(&ar) {
         Some(i) => {

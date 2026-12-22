@@ -194,7 +194,7 @@ mod ooxml {
 
     fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<Package<'a>> {
         let mut ar = extract::open_zip(bytes)?;
-        let names: Vec<String> = (0..ar.len()).map(|i| ar.name_for_index(i).unwrap_or_default().to_string()).collect();
+        let names: Vec<String> = (0..ar.len()).map(|i| extract::name_at(&ar, i)).collect();
         let parts: Vec<String> = names.iter().map(|n| opc::part_name(n)).collect();
         let present: HashSet<String> = parts.iter().cloned().collect();
         let ct_index = extract::content_types_index(&ar).context("no [Content_Types].xml: not an Office Open XML package")?;
@@ -204,7 +204,7 @@ mod ooxml {
     }
 
     fn read_xml(ar: &mut ZipArchive<Cursor<&[u8]>>, i: usize, budget: &mut Budget) -> Result<String> {
-        let name = ar.name_for_index(i).unwrap_or_default().to_string();
+        let name = extract::name_at(ar, i);
         let bytes = budget.read(ar, i, XML_CAP)?;
         Ok(opc::text(&bytes).with_context(|| format!("reading {name}"))?.to_string())
     }
@@ -1044,7 +1044,7 @@ mod tests {
                 let mut f = ar.by_index(i).unwrap();
                 let mut v = Vec::new();
                 f.read_to_end(&mut v).unwrap();
-                (f.name().to_string(), v)
+                (f.name().unwrap().into_owned(), v)
             })
             .collect()
     }
