@@ -6,6 +6,9 @@
 const SECTOR: usize = 2048;
 const MAX_ENTRIES: usize = 2_000;
 const MAX_DEPTH: usize = 8;
+/// Most directory records read, folders included: a crafted image can point thousands of folders
+/// at one another's data, each claiming the whole file as its listing.
+const MAX_RECORDS: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -65,6 +68,7 @@ pub fn list(b: &[u8]) -> Vec<Entry> {
     let Some((extent, len, joliet)) = root(b) else { return out };
     let mut stack = vec![(extent, len, String::new(), 0usize)];
     let mut seen = std::collections::HashSet::new();
+    let mut records = 0usize;
     while let Some((extent, len, prefix, depth)) = stack.pop() {
         // A directory that points back at one already read would loop forever.
         if depth > MAX_DEPTH || !seen.insert(extent) {
@@ -73,7 +77,8 @@ pub fn list(b: &[u8]) -> Vec<Entry> {
         let Some(start) = extent.checked_mul(SECTOR) else { continue };
         let end = start.saturating_add(len).min(b.len());
         let mut o = start;
-        while o < end && out.len() < MAX_ENTRIES {
+        while o < end && out.len() < MAX_ENTRIES && records < MAX_RECORDS {
+            records += 1;
             let rl = b[o] as usize;
             if rl == 0 {
                 // Records never cross a sector: the rest of this one is padding.
@@ -167,6 +172,27 @@ pub(crate) mod tests {
         assert_eq!(names, [("INVOICE.LNK", false), ("PAYLOAD.DLL", true), ("DOCS/README.TXT", false)]);
         let readme = &l[2];
         assert_eq!(&b[readme.offset..readme.offset + readme.size], b"hello");
+    }
+
+    #[test]
+    fn folders_that_list_each_other_end_quickly() {
+        // Every sector is a listing full of folders, each pointing at another sector and claiming
+        // the rest of the image: without a cap on records this never ends.
+        let sectors = 4000usize;
+        let mut b = image(&[], &[]);
+        b.resize(sectors * SECTOR, 0);
+        let mut next = 18u32;
+        for s in 18..sectors {
+            for r in 0..50 {
+                next = 18 + (next * 31 + 7) % (sectors as u32 - 18);
+                let d = record(next, u32::MAX, 0x02, b"AAAAA");
+                let at = s * SECTOR + r * d.len();
+                b[at..at + d.len()].copy_from_slice(&d);
+            }
+        }
+        let t = std::time::Instant::now();
+        assert!(list(&b).is_empty());
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 
     #[test]
