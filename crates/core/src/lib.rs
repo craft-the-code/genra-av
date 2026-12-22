@@ -93,6 +93,13 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
     }
     let mut extra = heur::name_findings(name);
     extra.extend(heur::script_findings(name, bytes));
+    let shapes = heur::script_shape_findings(name, bytes);
+    // One script, one verdict: a shape finding only adds when the older check said nothing.
+    if !extra.iter().any(|f| f.family == "script") {
+        extra.extend(shapes);
+    } else {
+        extra.extend(shapes.into_iter().filter(|f| f.rule == "builtin.script_memory_load" || f.rule == "builtin.script_defender_exclusion"));
+    }
     extra.extend(heur::url_findings(name, bytes));
     extra.extend(heur::lnk_findings(bytes));
     if rtf::is_rtf(bytes) {
