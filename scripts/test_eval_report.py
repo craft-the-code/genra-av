@@ -84,6 +84,11 @@ class Rates(unittest.TestCase):
         self.assertIn("- **builtin.pe_packed** (1): `C:/bad.dll`", md)
         self.assertEqual([report.clean_kind(p) for p in ("a/b.PS1", "x.d\\LICENSE", "a.tar.gz")], ["scripts", "other", "archives"])
 
+    def test_a_corpus_scanned_in_part_is_said(self):
+        self.assertEqual(self.r["clean_sources"], 1)
+        self.assertGreater(self.r["clean_sources_listed"], 100)
+        self.assertIn("Only 1 of the corpus'", report.markdown(self.r))
+
     def test_shapes_name_archives_installers_and_macros(self):
         self.assertEqual(report.shape({"magic": "7z", "archive": [{"name": "a.exe", "encrypted": True}]}), "7z of exe (locked)")
         self.assertEqual(report.shape({"magic": "ole", "msi": {"actions": {"1": 2, "34": 1}, "remote_agent": True}}), "msi, actions 1/34, remote agent")

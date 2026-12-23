@@ -48,6 +48,7 @@ def summary(r: dict, run: str, date: str) -> dict:
         "by_type": r["by_type"],
         "clean": r["clean"],
         "false_positives": r["false_positives"],
+        "clean_sources": r.get("clean_sources", 0),
         "clean_kinds": r.get("clean_kinds", {}),
         "false_positive_rules": r.get("false_positive_rules", {}),
     }
