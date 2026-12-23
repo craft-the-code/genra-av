@@ -62,7 +62,7 @@ fn judge(name: &str, size: u64, p: &Pe) -> Vec<Finding> {
             &format!("The program says it is made by {who} but is not signed: that company's real software always is."),
         ));
     }
-    if !p.dll && crate::lure_program(name) {
+    if !p.dll && crate::archive::lure_program(name) {
         out.push(finding(
             "named_like_paperwork",
             "Tên tệp giống giấy tờ (hoá đơn, báo giá, vận đơn…) nhưng đây là một chương trình không rõ của ai: mở nó là chạy chương trình.",
@@ -130,7 +130,7 @@ fn encrypted_payload(size: u64, p: &Pe) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pe::tests::{build, random, sign, with_resources};
+    use crate::pe::tests::{build, random, sign, version, with_resources};
 
     const CODE: u32 = 0x6000_0020;
     const DATA: u32 = 0xC000_0040;
@@ -206,14 +206,7 @@ mod tests {
 
     #[test]
     fn publishers_that_always_sign() {
-        let version = |who: &str| {
-            let mut v = vec![0u8; 6];
-            v.extend("CompanyName\0".encode_utf16().flat_map(u16::to_le_bytes));
-            v.extend([0, 0]);
-            v.extend(format!("{who}\0").encode_utf16().flat_map(u16::to_le_bytes));
-            v
-        };
-        let app = |who: &str| with_resources(&[(".text", CODE, vec![0x90; 4096])], &[], &[(16, &version(who))]);
+        let app = |who: &str| with_resources(&[(".text", CODE, vec![0x90; 4096])], &[], &[(16, &version(&[("CompanyName", who)]))]);
         assert_eq!(rules("chrome.exe", &app("Google LLC")), ["fake_publisher"]);
         assert!(rules("chrome.exe", &sign(&app("Google LLC"))).is_empty());
         assert!(rules("app.exe", &app("Cong ty ABC")).is_empty());

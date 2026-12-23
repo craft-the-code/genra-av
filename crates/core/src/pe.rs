@@ -190,6 +190,10 @@ pub struct Pe {
     pub autoit: bool,
     /// The version information names a publisher that always signs its programs.
     pub claims_publisher: Option<&'static str>,
+    /// What its maker called the file (OriginalFilename). Not in the facts: they carry no text
+    /// from inside a sample.
+    #[serde(skip)]
+    pub original_name: Option<String>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -387,7 +391,8 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
         for (kind, data) in resources(b, &raws, root) {
             if kind == Some(16) {
                 pe.has_version_info = true;
-                pe.claims_publisher = pe.claims_publisher.or_else(|| claimed_publisher(data));
+                pe.claims_publisher = pe.claims_publisher.or_else(|| version_text(data, "CompanyName").and_then(|v| ALWAYS_SIGNED.iter().copied().find(|p| v == *p)));
+                pe.original_name = pe.original_name.take().or_else(|| version_text(data, "OriginalFilename"));
             }
             // Droppers often put a length before the program they carry.
             if (0..=16).any(|o| data.get(o..).is_some_and(is_pe)) {
@@ -468,16 +473,14 @@ fn resources<'a>(b: &'a [u8], raws: &[Raw], root: usize) -> Vec<(Option<u32>, &'
     out
 }
 
-/// The CompanyName of a version resource, when it is one of [`ALWAYS_SIGNED`].
-fn claimed_publisher(version: &[u8]) -> Option<&'static str> {
-    let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+/// One value of a version resource ("CompanyName", "OriginalFilename").
+fn version_text(version: &[u8], key: &str) -> Option<String> {
     let version = &version[..version.len().min(64 * 1024)];
-    let key = wide("CompanyName\0");
+    let key: Vec<u8> = key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     let at = memchr::memmem::find(version, &key)? + key.len();
     // The value starts on the next 4-byte boundary, so up to two zero characters come first.
     let value: Vec<u16> = version[at..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).skip_while(|&c| c == 0).take_while(|&c| c != 0).take(80).collect();
-    let value = String::from_utf16_lossy(&value);
-    ALWAYS_SIGNED.iter().copied().find(|p| value.trim() == *p)
+    Some(String::from_utf16_lossy(&value).trim().to_string()).filter(|v| !v.is_empty())
 }
 
 /// Whether the certificate table holds this file's own Authenticode digest: the hash of everything
@@ -646,6 +649,18 @@ pub(crate) mod tests {
         let dir = 0x84 + 20 + 96 + 2 * 8;
         b[dir..dir + 4].copy_from_slice(&base.to_le_bytes());
         b
+    }
+
+    /// A version resource with these values.
+    pub fn version(values: &[(&str, &str)]) -> Vec<u8> {
+        let mut v = vec![0u8; 6];
+        for (key, value) in values {
+            v.extend(format!("{key}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            v.resize(v.len().next_multiple_of(4), 0);
+            v.extend(format!("{value}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            v.resize(v.len().next_multiple_of(4), 0);
+        }
+        v
     }
 
     /// Appends a certificate table holding the file's own SHA-256 digest (not a real signature).

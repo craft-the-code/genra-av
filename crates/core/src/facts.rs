@@ -4,7 +4,7 @@
 //! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
 //! no code, no names from inside a document beyond archive entry names.
 
-use crate::{extract, heur, iso, pdf, pe, rar};
+use crate::{cabinet, extract, heur, iso, pdf, pe, rar, sevenz, tar};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -66,6 +66,12 @@ pub struct ZipName {
     pub name: String,
     pub size: u64,
     pub encrypted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+fn base(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +100,9 @@ pub struct Facts {
     /// RAR entries (names and sizes from the headers), at most 50.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rar: Vec<ZipName>,
+    /// 7z, cabinet and tar entries, at most 50.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archive: Vec<ZipName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
     /// OLE2 storage and stream paths (Office 97-2003 files, MSI, encrypted OOXML), at most 60.
@@ -139,6 +148,8 @@ pub fn magic(b: &[u8]) -> &'static str {
         "cab"
     } else if b.starts_with(&[0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0]) {
         "lnk"
+    } else if tar::is_tar(b) {
+        "tar"
     } else if looks_like_text(b) {
         "text"
     } else {
@@ -209,12 +220,8 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
     let m = magic(b);
     let zip = if m == "zip" {
-        extract::zip_entries(b, 50)
-            .map(|v| {
-                v.into_iter()
-                    .map(|e| ZipName { size: e.data.as_ref().map(|d| d.len() as u64).unwrap_or(0), name: e.name, encrypted: e.encrypted })
-                    .collect()
-            })
+        extract::ZipReader::open(b, 50)
+            .map(|z| z.entries.into_iter().map(|e| ZipName { name: base(&e.name), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect())
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -228,9 +235,15 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         pe: if m == "pe" { pe::parse(b) } else { None },
         zip,
         rar: if m == "rar" {
-            rar::list(b).entries.into_iter().filter(|e| !e.dir).take(50).map(|e| ZipName { name: e.name, size: e.size, encrypted: e.encrypted }).collect()
+            rar::list(b).entries.into_iter().filter(|e| !e.dir).take(50).map(|e| ZipName { name: e.name, size: e.size, encrypted: e.encrypted, hidden: false }).collect()
         } else {
             Vec::new()
+        },
+        archive: match m {
+            "7z" => sevenz::list(b).entries.into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect(),
+            "cab" => cabinet::list(b).files.into_iter().take(50).map(|f| ZipName { name: base(&f.name), size: f.size as u64, encrypted: false, hidden: f.hidden }).collect(),
+            "tar" => tar::list(b).into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size as u64, encrypted: false, hidden: false }).collect(),
+            _ => Vec::new(),
         },
         text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },

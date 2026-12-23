@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso"];
+const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso", "a.7z", "a.cab", "a.tar", "a.tar.gz"];
 
 fn run(target: &str, data: &[u8]) {
     match target {
@@ -44,6 +44,14 @@ fn run(target: &str, data: &[u8]) {
             for (at, n) in genra_av_core::rar::list(data).entries.into_iter().filter_map(|e| e.stored) {
                 let _ = &data[at..at + n];
             }
+        }
+        "sevenz" => genra_av_core::sevenz::read(data, &genra_av_core::sevenz::list(data), 1 << 20, 1 << 22, |_, _| true),
+        "cabinet" => genra_av_core::cabinet::read(data, &genra_av_core::cabinet::list(data), 1 << 20, 1 << 22, |_, _| true),
+        "tar" => {
+            for e in genra_av_core::tar::list(data) {
+                let _ = &data[e.offset..e.offset + e.size];
+            }
+            let _ = genra_av_core::tar::gunzip(data, 1 << 20);
         }
         "rtf" => {
             let _ = genra_av_core::rtf::findings(data);

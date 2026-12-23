@@ -94,9 +94,10 @@ def shape(facts: dict | None) -> str:
         if p.get("overlay", 0) > 0 and not p.get("installer"):
             bits.append("overlay")
         return "pe " + ", ".join(bits)
-    if m in ("zip", "rar") and facts.get(m):
-        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in facts[m]})
-        locked = any(e.get("encrypted") for e in facts[m])
+    entries = facts.get(m) if m in ("zip", "rar") else facts.get("archive")
+    if entries:
+        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in entries})
+        locked = any(e.get("encrypted") for e in entries)
         return f"{m} of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
     if m == "text" and facts.get("text"):
         t = facts["text"]

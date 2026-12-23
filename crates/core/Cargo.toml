@@ -22,10 +22,14 @@ getrandom = "0.4"
 quick-xml = "0.43"
 memchr = "2"
 flate2 = "1"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["ppmd", "bzip2"] }
+lzxd = "0.2"
 boreal = { version = "1.4", default-features = false, features = ["object", "hash", "authenticode"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+cab = "0.6"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["ppmd", "bzip2", "compress", "util"] }
 uuid = "1"
