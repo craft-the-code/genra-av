@@ -10,6 +10,7 @@ pub mod facts;
 mod fuzz_seeds;
 pub mod heur;
 pub mod iso;
+pub mod large;
 pub mod msi;
 pub mod ovba;
 pub mod paths;
@@ -43,6 +44,19 @@ pub struct Finding {
     /// Whether this finding on its own may move the file into quarantine. False for a match on
     /// a public hash feed that is not marked `trusted` (anyone can upload a clean file there).
     pub auto_quarantine: bool,
+}
+
+impl Finding {
+    fn known_hash(hit: &rules::HashSetRef) -> Finding {
+        Finding {
+            rule: format!("hash.{}", hit.file.trim_end_matches(".bin")),
+            family: hit.family.clone(),
+            severity: hit.severity,
+            message_vi: format!("Tệp này khớp với mã độc đã biết ({}).", hit.source),
+            message_en: Some(format!("This file matches known malware ({}).", hit.source)),
+            auto_quarantine: hit.trusted,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -167,14 +181,7 @@ pub fn scan_with(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputati
         }
     }
     if let Some(hit) = reputation.and_then(|r| r.lookup(&sha256)) {
-        findings.push(Finding {
-            rule: format!("hash.{}", hit.file.trim_end_matches(".bin")),
-            family: hit.family.clone(),
-            severity: hit.severity,
-            message_vi: format!("Tệp này khớp với mã độc đã biết ({}).", hit.source),
-            message_en: Some(format!("This file matches known malware ({}).", hit.source)),
-            auto_quarantine: hit.trusted,
-        });
+        findings.push(Finding::known_hash(hit));
     }
     findings.extend(builtin(&facts));
     if let Some(y) = reputation.and_then(|r| r.yara()) {

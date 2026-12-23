@@ -231,6 +231,36 @@ pub fn entropy(b: &[u8]) -> f32 {
     ((e * 100.0).round() as f32 / 100.0).abs()
 }
 
+enum Block {
+    Random,
+    Filler,
+    Other,
+}
+
+/// What one block looks like. Every program is read this way whole, so the sum of `n log2 n` over the
+/// byte counts comes from a table instead of a logarithm per count.
+fn block_kind(block: &[u8; BLOCK]) -> Block {
+    static N_LOG_N: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=BLOCK).map(|n| if n < 2 { 0.0 } else { n as f32 * (n as f32).log2() }).collect());
+    // Four tables, added up afterwards: runs of one byte value do not wait for each other.
+    let mut counts = [[0u16; 256]; 4];
+    for four in block.as_chunks::<4>().0 {
+        for (table, &c) in counts.iter_mut().zip(four) {
+            table[c as usize] += 1;
+        }
+    }
+    let table = &*N_LOG_N;
+    let mut sum = 0.0;
+    for v in 0..256 {
+        let n = counts.iter().map(|t| t[v] as usize).sum::<usize>();
+        if n == BLOCK {
+            return Block::Filler;
+        }
+        sum += table[n];
+    }
+    // Shannon entropy: log2(size) minus the sum over the size.
+    if (BLOCK as f32).log2() - sum / BLOCK as f32 >= 7.8 { Block::Random } else { Block::Other }
+}
+
 /// A plain `MZ ... PE\0\0` file (the scanner calls this before anything else here).
 pub fn is_pe(b: &[u8]) -> bool {
     b.starts_with(b"MZ")
@@ -423,13 +453,16 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
     }
     let body = if pe.signed { &b[..(sec_off as usize).min(b.len())] } else { b };
     let mut random = 0u64;
-    for block in body.chunks(BLOCK) {
-        let e = entropy(block);
-        if e >= 7.8 {
-            random += block.len() as u64;
-        } else if block.iter().all(|&c| c == block[0]) {
-            pe.filler += block.len() as u64;
+    let (blocks, rest) = body.as_chunks::<BLOCK>();
+    for block in blocks {
+        match block_kind(block) {
+            Block::Random => random += BLOCK as u64,
+            Block::Filler => pe.filler += BLOCK as u64,
+            Block::Other => {}
         }
+    }
+    if rest.first().is_some_and(|f| rest.iter().all(|c| c == f)) {
+        pe.filler += rest.len() as u64;
     }
     pe.random_ratio = ((random as f64 / body.len().max(1) as f64) * 100.0).round() as f32 / 100.0;
     // Only worth the search when something looks random.

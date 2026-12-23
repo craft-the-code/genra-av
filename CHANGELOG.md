@@ -66,6 +66,12 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
 ### Changed
+- Scans use several threads (half the processors, four at most), so a folder is read about three times
+  faster on a computer with eight or more; findings keep their order, "Dừng" now stops between files
+  instead of between folders, and files over 16 MB are read one at a time so memory does not grow.
+  Pictures, fonts and compiled Java inside zip files are only looked at by their first bytes.
+- Programs over the size limit are no longer skipped unseen: one that is mostly padding is read
+  without it and reported. Large installers are still "not checked".
 - The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
   Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 645 Windows scripts, and
   archives in odd formats. The detection report lists clean files by kind and false positives by rule.

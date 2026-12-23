@@ -23,7 +23,6 @@ const QUIET: Duration = Duration::from_secs(2);
 /// How often plugged-in drives and the watched folders are looked at again.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// Files above this are not read (as for a file checked by hand).
-const MAX_FILE: u64 = 200 * 1024 * 1024;
 
 /// Names a browser, Zalo or Office uses while a file is still being written, or for its own lock
 /// files: never scanned (the finished file arrives under its real name).
@@ -141,12 +140,12 @@ pub fn folders() -> Vec<PathBuf> {
 /// watches new files itself). `None` when it cannot be read or is too large.
 fn scan_one(app: Option<&AppHandle>, path: &Path, rules: &Loaded) -> Option<ScanResult> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
+    if !meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
     let name = crate::util::file_name(path);
-    let report = crate::quick::checked_quiet(genra_av_core::scan_named(&name, &bytes, Some(&rules.pack), Some(&rules.reputation)), path, rules);
+    let report = crate::quick::scan_path(path, meta.len(), rules).ok()?;
+    let report = crate::quick::checked_quiet(report, path, rules);
     let mut report = report;
     if let Some(st) = app.and_then(|a| a.try_state::<crate::AppState>()) {
         st.look_up(&mut report);

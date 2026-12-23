@@ -31,7 +31,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 /// Files above this are not read: Office documents worth scanning are far smaller (same cap as the CLI).
-const MAX_FILE: u64 = 200 * 1024 * 1024;
 const REPORT_URL: &str = "https://genra-api.craftthecode.dev/v1/report";
 const MAX_NOTE: usize = 2000;
 
@@ -193,11 +192,8 @@ async fn scan_file(app: AppHandle, path: String) -> Result<ScanResult, String> {
         if !meta.is_file() {
             return Err("not_a_file".into());
         }
-        if meta.len() > MAX_FILE {
-            return Err("too_large".into());
-        }
-        let bytes = std::fs::read(&p).map_err(|e| format!("read: {e}"))?;
-        let mut report = quick::checked(genra_av_core::scan_named(&util::file_name(&p), &bytes, Some(&rules.pack), Some(&rules.reputation)), &p, &rules);
+        let report = quick::scan_path(&p, meta.len(), &rules)?;
+        let mut report = quick::checked(report, &p, &rules);
         a.state::<AppState>().look_up(&mut report);
         Ok(ScanResult { name: util::file_name(&p), path, size: meta.len(), hash_only: quick::hash_only(&report), report })
     })

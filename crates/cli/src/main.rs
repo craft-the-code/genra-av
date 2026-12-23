@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use genra_av_core::quarantine::Quarantine;
 use genra_av_core::reputation::{HashList, Reputation};
 use genra_av_core::rules::{verifying_key_from_hex, Pack, PackState, Severity};
-use genra_av_core::{scanner, targets};
+use genra_av_core::{large, scanner, targets};
 use std::path::{Path, PathBuf};
 
 /// Files above this are skipped: Office documents worth scanning are far smaller.
@@ -418,6 +418,16 @@ fn describe(pack: Option<&Pack>, rep: &Reputation) {
 fn scan_one(path: &Path, pack: Option<&Pack>, rep: Option<&Reputation>, json: bool, defender: bool) -> bool {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if size > MAX_FILE {
+        if let Some(report) = large::worth_a_look(path, size).then(|| large::scan(path, pack, rep)).flatten() {
+            if json {
+                let mut v = serde_json::to_value(&report).unwrap_or_default();
+                v["path"] = serde_json::Value::String(path.display().to_string());
+                println!("{v}");
+            } else {
+                print_report(path, &report);
+            }
+            return true;
+        }
         if !json {
             println!("SKIP  {} (over {} MB)", path.display(), MAX_FILE / 1024 / 1024);
         }

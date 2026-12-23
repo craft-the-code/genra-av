@@ -21,6 +21,8 @@ const MAX_ENTRIES: usize = 2_000;
 const PACKED_CAP: usize = 64 * 1024 * 1024;
 const STORED_CAP: usize = scanner::MAX_FILE as usize;
 
+/// Files that open in a viewer or not at all.
+const INERT_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "svg", "ttf", "otf", "woff", "woff2", "mp3", "wav", "mp4", "mov", "avi", "mkv", "class", "css", "map"];
 /// Extensions that run code: an encrypted archive holding one cannot be checked and is a common trick.
 const PROGRAM_EXT: &[&str] = &["exe", "scr", "com", "pif", "cpl", "dll", "js", "jse", "vbs", "vbe", "wsf", "hta", "ps1", "bat", "cmd", "lnk", "msi", "jar", "iso", "img"];
 /// Program and script extensions a lure dresses up: the double-click runs them.
@@ -151,7 +153,10 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             };
             r.entries = z.entries.iter().map(|e| Entry { path: e.name.clone(), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect();
             for i in 0..r.entries.len() {
-                let data = z.read(i, PACKED_CAP as u64);
+                // Pictures and compiled Java are most of the bytes in ordinary archives and run
+                // nothing: a look at their first bytes is enough, unless those say otherwise.
+                let inert = INERT_EXT.contains(&ext_of(&r.entries[i].path).as_str()) && !r.entries[i].encrypted;
+                let data = if inert && !z.starts_active(i) { None } else { z.read(i, PACKED_CAP as u64) };
                 if !r.entry(i, data.as_deref()) {
                     break;
                 }
@@ -488,6 +493,13 @@ mod tests {
         assert_eq!(found("hang.tar.gz", &b), ["builtin.script_download_run@zip"], "four levels are opened");
         let deeper = zip_of(&[("hang.tgz", &b)]);
         assert!(found("o.zip", &deeper).is_empty(), "the fifth is not");
+    }
+
+    #[test]
+    fn a_picture_is_skipped_unless_it_is_none() {
+        let program = crate::pe::tests::build(&[(".text", 0x6000_0020, vec![0x90; 4096])], &[("KERNEL32.dll", &["VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread"])], false);
+        assert_eq!(found("a.zip", &zip_of(&[("anh.png", &program), ("b.txt", b"x")])), ["builtin.program_injects@zip"]);
+        assert!(found("a.zip", &zip_of(&[("anh.png", b"\x89PNG....")])).is_empty());
     }
 
     #[test]

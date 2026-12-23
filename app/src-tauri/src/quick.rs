@@ -55,6 +55,22 @@ fn probe(dir: &Path, waiting: impl FnOnce()) {
     }
 }
 
+/// Files over this are not read whole.
+pub const MAX_FILE: u64 = 200 * 1024 * 1024;
+
+/// Scans one file on its own (picked by hand, seen by the guard, about to be quarantined), before
+/// the rails and Defender. Over the size limit only a padded program gets a report; the rest is
+/// `too_large`, which is not "clean".
+pub fn scan_path(path: &Path, size: u64, rules: &Loaded) -> Result<genra_av_core::Report, String> {
+    let (pack, reputation) = (Some(&rules.pack), Some(&rules.reputation));
+    if size > MAX_FILE {
+        use genra_av_core::large;
+        return large::worth_a_look(path, size).then(|| large::scan(path, pack, reputation)).flatten().ok_or_else(|| "too_large".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
+    Ok(genra_av_core::scan_named(&crate::util::file_name(path), &bytes, pack, reputation))
+}
+
 /// Hits on public hash feeds alone are "Đáng ngờ": they never move a file by themselves. A hit on
 /// the graded, trusted list is not "hash only" in this sense: it is malware (ADR 0004).
 pub fn hash_only(r: &genra_av_core::Report) -> bool {

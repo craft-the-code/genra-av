@@ -28,6 +28,14 @@ fn finding(rule: &str, vi: &str, en: &str) -> Finding {
     }
 }
 
+pub(crate) fn padded() -> Finding {
+    finding(
+        "padded",
+        "Chương trình được độn thêm hàng chục MB rỗng: cách mã độc làm tệp quá lớn để phần mềm diệt virus bỏ qua.",
+        "The program is stuffed with tens of megabytes of nothing: how malware grows too large for antivirus to check.",
+    )
+}
+
 /// Findings for one file; nothing when it is not a Windows program.
 pub fn findings(name: &str, b: &[u8]) -> Vec<Finding> {
     pe::parse(b).map(|p| judge(name, b.len() as u64, &p)).unwrap_or_default()
@@ -45,11 +53,7 @@ fn judge(name: &str, size: u64, p: &Pe) -> Vec<Finding> {
         ));
     }
     if p.filler >= 10 * MB && p.filler * 10 >= size * 7 {
-        out.push(finding(
-            "padded",
-            "Chương trình được độn thêm hàng chục MB rỗng: cách mã độc làm tệp quá lớn để phần mềm diệt virus bỏ qua.",
-            "The program is stuffed with tens of megabytes of nothing: how malware grows too large for antivirus to check.",
-        ));
+        out.push(padded());
     }
     // Signed by its real maker, which says nothing about who it answers to.
     if let Some(product) = p.product_name.as_deref().filter(|n| !p.dll && crate::msi::remote_agent(n)) {

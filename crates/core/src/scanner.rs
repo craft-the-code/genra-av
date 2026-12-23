@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::UNIX_EPOCH;
 
 /// Files bigger than this are not read by the quick scan (installers and disk images are hashed
@@ -124,13 +126,22 @@ fn stamp(path: &Path) -> Option<(u64, u64, u32)> {
     Some((md.len(), t.as_secs(), t.subsec_nanos()))
 }
 
-/// Scans one file, using and updating the cache.
-pub fn scan_file(ctx: &mut Context, path: &Path, summary: &mut Summary) {
+/// A file that has to be read: what its cache entry will be keyed and stamped with.
+struct Job {
+    path: PathBuf,
+    key: String,
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+/// Decides from the cache alone when it can; otherwise says what to read.
+fn check_cache(ctx: &mut Context, path: &Path, summary: &mut Summary) -> Option<Job> {
     summary.files_seen += 1;
-    let Some((size, secs, nanos)) = stamp(path) else { return };
-    if size > MAX_FILE {
+    let (size, secs, nanos) = stamp(path)?;
+    if size > MAX_FILE && !crate::large::worth_a_look(path, size) {
         summary.skipped_large += 1;
-        return;
+        return None;
     }
     let k = path.to_string_lossy().into_owned();
     if let Some(e) = ctx.cache.entries.get_mut(&k) {
@@ -139,26 +150,41 @@ pub fn scan_file(ctx: &mut Context, path: &Path, summary: &mut Summary) {
         if unchanged && was_clean && e.rules == ctx.rules_fp {
             if e.hashes == ctx.hashes_fp {
                 summary.files_cached += 1;
-                return;
+                return None;
             }
             if ctx.reputation.and_then(|r| r.lookup(&e.sha256)).is_none() {
                 e.hashes = ctx.hashes_fp.clone();
                 summary.files_rechecked += 1;
-                return;
+                return None;
             }
             // Newly listed: read it again to build the full report.
         }
     }
-    let Ok(bytes) = std::fs::read(path) else { return };
+    Some(Job { path: path.to_path_buf(), key: k, size, mtime_secs: secs, mtime_nanos: nanos })
+}
+
+/// Reads and scans one file. Needs nothing of the cache, so any thread can do it.
+fn run(job: &Job, pack: Option<&Pack>, reputation: Option<&Reputation>) -> Option<Report> {
+    if job.size > MAX_FILE {
+        return crate::large::scan(&job.path, pack, reputation);
+    }
+    let bytes = std::fs::read(&job.path).ok()?;
+    let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Some(crate::scan_named(&name, &bytes, pack, reputation))
+}
+
+fn record(ctx: &mut Context, job: Job, report: Option<Report>, summary: &mut Summary) {
+    let Some(report) = report else {
+        summary.skipped_large += u64::from(job.size > MAX_FILE);
+        return;
+    };
     summary.files_read += 1;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let report = crate::scan_named(&name, &bytes, ctx.pack, ctx.reputation);
     ctx.cache.entries.insert(
-        k,
+        job.key,
         Entry {
-            size,
-            mtime_secs: secs,
-            mtime_nanos: nanos,
+            size: job.size,
+            mtime_secs: job.mtime_secs,
+            mtime_nanos: job.mtime_nanos,
             verdict: report.verdict,
             sha256: report.sha256.clone(),
             rules: ctx.rules_fp.clone(),
@@ -166,8 +192,26 @@ pub fn scan_file(ctx: &mut Context, path: &Path, summary: &mut Summary) {
         },
     );
     if report.verdict.is_some_and(|v| v >= Severity::Suspicious) {
-        summary.hits.push(Hit { path: path.to_path_buf(), report });
+        summary.hits.push(Hit { path: job.path, report });
     }
+}
+
+/// Scans one file, using and updating the cache.
+pub fn scan_file(ctx: &mut Context, path: &Path, summary: &mut Summary) {
+    if let Some(job) = check_cache(ctx, path, summary) {
+        let report = run(&job, ctx.pack, ctx.reputation);
+        record(ctx, job, report, summary);
+    }
+}
+
+/// Files over this are read by one thread at a time, so a folder of installers does not multiply
+/// the memory a scan needs.
+const LARGE: u64 = 16 * 1024 * 1024;
+
+/// Threads a walk uses when not told: half the processors, four at most. The other half stays with
+/// whatever the person is doing.
+pub fn default_threads() -> usize {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).clamp(1, 4)
 }
 
 /// How deep a walk goes and what it leaves out.
@@ -180,12 +224,14 @@ pub struct Walk<'a> {
     pub stop: Option<&'a AtomicBool>,
     /// Roots under which hidden folders are walked too (USB sticks).
     pub hidden_ok: &'a [PathBuf],
+    /// Files read and scanned at the same time; 0 means [`default_threads`].
+    pub threads: usize,
 }
 
 impl Walk<'_> {
     /// The quick scan: a few known folders, not deep.
     pub fn quick() -> Walk<'static> {
-        Walk { max_depth: MAX_DEPTH, skip: &[], stop: None, hidden_ok: &[] }
+        Walk { max_depth: MAX_DEPTH, skip: &[], stop: None, hidden_ok: &[], threads: 0 }
     }
 }
 
@@ -198,12 +244,60 @@ pub fn walk(ctx: &mut Context, roots: &[PathBuf], progress: impl FnMut(&Path)) -
     walk_with(ctx, roots, &Walk::quick(), progress)
 }
 
-/// [`walk`] with its depth, extra skipped folders and a stop flag given.
-pub fn walk_with(ctx: &mut Context, roots: &[PathBuf], opts: &Walk, mut progress: impl FnMut(&Path)) -> Summary {
+/// [`walk`] with its depth, extra skipped folders, a stop flag and the number of threads given.
+///
+/// This thread walks and keeps the cache; the others read and scan. Findings come back in the order
+/// the files were met, however many threads there were.
+pub fn walk_with(ctx: &mut Context, roots: &[PathBuf], opts: &Walk, progress: impl FnMut(&Path)) -> Summary {
+    let threads = if opts.threads == 0 { default_threads() } else { opts.threads };
+    let (pack, reputation) = (ctx.pack, ctx.reputation);
+    // A short queue: stopping must not wait for hundreds of files already handed out.
+    let (jobs, todo) = mpsc::sync_channel::<(usize, Job)>(threads);
+    let todo = Mutex::new(todo);
+    let (done, finished) = mpsc::channel::<(usize, Job, Option<Report>)>();
+    let large = Mutex::new(());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let (todo, done, large) = (&todo, done.clone(), &large);
+            scope.spawn(move || {
+                loop {
+                    // The lock is held only while waiting for the next file.
+                    let next = todo.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((n, job)) = next else { break };
+                    let alone = (job.size > LARGE).then(|| large.lock().unwrap_or_else(|e| e.into_inner()));
+                    // A reader that panics on one crafted file must not end the scan of all others.
+                    let report = catch_unwind(AssertUnwindSafe(|| run(&job, pack, reputation))).unwrap_or(None);
+                    drop(alone);
+                    if done.send((n, job, report)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(done);
+        dispatch(ctx, roots, opts, progress, jobs, finished)
+    })
+}
+
+fn dispatch(
+    ctx: &mut Context,
+    roots: &[PathBuf],
+    opts: &Walk,
+    mut progress: impl FnMut(&Path),
+    jobs: mpsc::SyncSender<(usize, Job)>,
+    finished: mpsc::Receiver<(usize, Job, Option<Report>)>,
+) -> Summary {
     let mut summary = Summary::default();
+    let mut order: Vec<(usize, Hit)> = Vec::new();
+    let mut take = |ctx: &mut Context, summary: &mut Summary, (n, job, report): (usize, Job, Option<Report>)| {
+        record(ctx, job, report, summary);
+        order.extend(summary.hits.pop().map(|h| (n, h)));
+    };
+    let stopped = || opts.stop.is_some_and(|s| s.load(Ordering::Relaxed));
+    let mut sent = 0usize;
     let mut stack: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        if opts.stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        if stopped() {
             summary.stopped = true;
             break;
         }
@@ -220,11 +314,29 @@ pub fn walk_with(ctx: &mut Context, roots: &[PathBuf], opts: &Walk, mut progress
                     stack.push((path, depth + 1));
                 }
             } else if ft.is_file() && (targets::interesting(&path) || targets::in_startup_folder(&path)) {
+                if stopped() {
+                    summary.stopped = true;
+                    break 'walk;
+                }
                 progress(&path);
-                scan_file(ctx, &path, &mut summary);
+                if let Some(job) = check_cache(ctx, &path, &mut summary) {
+                    if jobs.send((sent, job)).is_err() {
+                        break 'walk;
+                    }
+                    sent += 1;
+                }
+                while let Ok(r) = finished.try_recv() {
+                    take(ctx, &mut summary, r);
+                }
             }
         }
     }
+    drop(jobs);
+    for r in finished {
+        take(ctx, &mut summary, r);
+    }
+    order.sort_by_key(|(n, _)| *n);
+    summary.hits = order.into_iter().map(|(_, h)| h).collect();
     summary
 }
 
@@ -278,6 +390,33 @@ mod tests {
 
         let again = walk(&mut ctx, std::slice::from_ref(&root), |_| {});
         assert_eq!((again.files_cached, again.files_read, again.hits.len()), (1, 1, 1), "clean cached, threat re-read");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn many_threads_find_the_same_in_the_same_order() {
+        let root = tmp("threads");
+        for d in 0..6 {
+            std::fs::create_dir_all(root.join(format!("d{d}"))).unwrap();
+            for f in 0..40 {
+                let bad = f % 7 == 0;
+                std::fs::write(root.join(format!("d{d}/{f}.exe")), if bad { b"bad".to_vec() } else { format!("{d}/{f}").into_bytes() }).unwrap();
+            }
+        }
+        let rep = rep(&[b"bad"], Severity::Suspicious, false);
+        let scan = |threads: usize| {
+            let mut ctx = Context::new(None, Some(&rep), Cache::default());
+            let s = walk_with(&mut ctx, std::slice::from_ref(&root), &Walk { threads, ..Walk::quick() }, |_| {});
+            (s.files_seen, s.files_read, ctx.cache.len(), s.hits.into_iter().map(|h| h.path).collect::<Vec<_>>())
+        };
+        let one = scan(1);
+        assert_eq!((one.0, one.1, one.2, one.3.len()), (240, 240, 240, 36));
+        assert_eq!(one, scan(4));
+        // Stopped before it starts: nothing is read.
+        let stop = AtomicBool::new(true);
+        let mut ctx = Context::new(None, Some(&rep), Cache::default());
+        let s = walk_with(&mut ctx, std::slice::from_ref(&root), &Walk { stop: Some(&stop), ..Walk::quick() }, |_| {});
+        assert!(s.stopped && s.files_read == 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -398,12 +537,12 @@ mod tests {
         std::fs::write(sys.join("b.docx"), b"x").unwrap();
         let mut ctx = Context::new(None, None, Cache::default());
         let skip = [sys.clone()];
-        let opts = Walk { max_depth: DEEP, skip: &skip, stop: None, hidden_ok: &[] };
+        let opts = Walk { max_depth: DEEP, skip: &skip, stop: None, hidden_ok: &[], threads: 0 };
         let s = walk_with(&mut ctx, std::slice::from_ref(&root), &opts, |_| {});
         assert_eq!(s.files_seen, 1, "the skipped folder is not walked");
         assert!(!s.stopped);
         let stop = AtomicBool::new(true);
-        let opts = Walk { max_depth: DEEP, skip: &[], stop: Some(&stop), hidden_ok: &[] };
+        let opts = Walk { max_depth: DEEP, skip: &[], stop: Some(&stop), hidden_ok: &[], threads: 0 };
         let s = walk_with(&mut ctx, std::slice::from_ref(&root), &opts, |_| {});
         assert!(s.stopped);
         assert_eq!(s.files_seen, 0);
@@ -421,7 +560,7 @@ mod tests {
         let s = walk(&mut ctx, std::slice::from_ref(&root), |_| {});
         assert_eq!(s.files_seen, 0, "hidden folders are skipped by default");
         let ok = [root.clone()];
-        let opts = Walk { max_depth: DEEP, skip: &[], stop: None, hidden_ok: &ok };
+        let opts = Walk { max_depth: DEEP, skip: &[], stop: None, hidden_ok: &ok, threads: 0 };
         let s = walk_with(&mut ctx, std::slice::from_ref(&root), &opts, |_| {});
         assert_eq!(s.files_seen, 1, "a USB root walks its hidden folders");
         let _ = std::fs::remove_dir_all(&root);

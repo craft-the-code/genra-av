@@ -148,6 +148,12 @@ impl ZipReader<'_> {
         Ok(ZipReader { entries, at, zip, budget: Budget::new(ZIP_BUDGET) })
     }
 
+    /// The first bytes of entry `i` start a program, a document or another archive, whatever its name.
+    pub fn starts_active(&mut self, i: usize) -> bool {
+        let head = self.budget.head(&mut self.zip, self.at[i]).unwrap_or_default();
+        head.starts_with(b"MZ") || head.starts_with(&OLE_MAGIC) || head.starts_with(ZIP_MAGIC) || head.starts_with(b"Rar!") || head.starts_with(b"7z\xbc\xaf") || head.starts_with(b"MSCF")
+    }
+
     /// The bytes of entry `i`; `None` when it is encrypted, broken, or over `cap` or the budget.
     pub fn read(&mut self, i: usize, cap: u64) -> Option<Vec<u8>> {
         if self.entries[i].encrypted {
