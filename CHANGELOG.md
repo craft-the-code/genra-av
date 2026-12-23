@@ -67,7 +67,7 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ### Changed
 - The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
-  Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 625 Windows scripts, and
+  Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 645 Windows scripts, and
   archives in odd formats. The detection report lists clean files by kind and false positives by rule.
 
 ### Fixed
