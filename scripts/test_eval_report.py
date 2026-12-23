@@ -77,6 +77,18 @@ class Rates(unittest.TestCase):
         self.assertEqual(self.r["false_positive_rules"], {"yara.Foo": 1, "builtin.pe_packed": 1})
         self.assertEqual(self.r["yara_false_positive_rules"], {"Foo": 1})
 
+    def test_clean_files_by_kind_and_false_positives_by_rule_in_the_page(self):
+        self.assertEqual(self.r["clean_kinds"], {"libraries": {"n": 1, "pinned": 0, "flagged": 1}, "programs": {"n": 1, "pinned": 1, "flagged": 0}})
+        md = report.markdown(self.r)
+        self.assertIn("| libraries | 1 | 0 | 1 |", md)
+        self.assertIn("- **builtin.pe_packed** (1): `C:/bad.dll`", md)
+        self.assertEqual([report.clean_kind(p) for p in ("a/b.PS1", "x.d\\LICENSE", "a.tar.gz")], ["scripts", "other", "archives"])
+
+    def test_shapes_name_archives_installers_and_macros(self):
+        self.assertEqual(report.shape({"magic": "7z", "archive": [{"name": "a.exe", "encrypted": True}]}), "7z of exe (locked)")
+        self.assertEqual(report.shape({"magic": "ole", "msi": {"actions": {"1": 2, "34": 1}, "remote_agent": True}}), "msi, actions 1/34, remote agent")
+        self.assertEqual(report.shape({"magic": "zip", "vba": {"auto_exec": ["auto_open"], "reaches_out": ["shell"]}}), "zip with VBA: auto_open, shell")
+
     def test_markdown_leads_with_the_time_split_rate(self):
         md = report.markdown(self.r)
         self.assertIn("**Time-split rate: 33 %** of 3 samples", md)

@@ -65,6 +65,11 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
+### Changed
+- The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
+  Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 625 Windows scripts, and
+  archives in odd formats. The detection report lists clean files by kind and false positives by rule.
+
 ### Fixed
 - False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to
   talk to Windows Script Host), modules named like `iterator.zip.js`, scripts that install software

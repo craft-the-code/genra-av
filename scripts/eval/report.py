@@ -113,6 +113,23 @@ def shape(facts: dict | None) -> str:
     return m
 
 
+KINDS = {
+    "programs": "exe scr com cpl sys ocx",
+    "libraries": "dll mui winmd",
+    "installers": "msi msix msp cab",
+    "archives": "zip 7z rar tar tgz gz jar iso img",
+    "scripts": "ps1 psm1 psd1 bat cmd vbs vbe js jse wsf hta",
+    "documents": "doc docx docm xls xlsx xlsm xlsb rtf ppt pptx",
+    "PDF": "pdf",
+    "shortcuts": "lnk url",
+}
+
+
+def clean_kind(path: str) -> str:
+    ext = path.rsplit(".", 1)[-1].lower() if "." in os.path.basename(path.replace("\\", "/")) else ""
+    return next((k for k, exts in KINDS.items() if ext in exts.split()), "other")
+
+
 def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
     samples, published, committed = load_manifest(manifest_path)
     pack_time, engine_time = when(published), when(committed)
@@ -170,12 +187,18 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
 
     fp = []
     clean_n = pinned_n = 0
+    kinds = collections.defaultdict(lambda: {"n": 0, "pinned": 0, "flagged": 0})
     for path in clean:
         for r in rows(path):
             clean_n += 1
-            pinned_n += "/pinned/" in r["path"].replace("\\", "/")
+            pinned = "/pinned/" in r["path"].replace("\\", "/")
+            pinned_n += pinned
+            kind = kinds[clean_kind(r["path"])]
+            kind["n"] += 1
+            kind["pinned"] += pinned
             found = [f["rule"] for f in r.get("findings", []) if serious(f)]
             if found:
+                kind["flagged"] += 1
                 fp.append((r["path"], found))
     total = {k: sum(s[k] for s in by_type.values()) for k in COLUMNS}
     yara_fp = collections.Counter(r.split("@")[0][len("yara."):] for _, rules in fp for r in rules if r.startswith("yara."))
@@ -189,6 +212,7 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
         "engine_committed": committed,
         "clean": clean_n,
         "clean_pinned": pinned_n,
+        "clean_kinds": {k: dict(v) for k, v in sorted(kinds.items())},
         "false_positives": len(fp),
         "false_positive_files": fp[:200],
         "false_positive_rules": dict(fp_rules),
@@ -249,8 +273,19 @@ def markdown(r: dict, run: str = "") -> str:
     if r.get("missed_families"):
         p("\nMost-missed families: " + ", ".join(f"{k} ({v})" for k, v in list(r["missed_families"].items())[:10]))
     p(f"\nClean files scanned: {r['clean']}; false positives: **{r['false_positives']}**.")
-    for path, rules in r.get("false_positive_files", [])[:50]:
-        p(f"- `{path}`: {', '.join(rules)}")
+    if r.get("clean_kinds"):
+        p("\n| Clean files | Scanned | From the pinned corpus | Wrongly flagged |")
+        p("|---|---:|---:|---:|")
+        for k, v in r["clean_kinds"].items():
+            p(f"| {k} | {v['n']} | {v['pinned']} | {v['flagged']} |")
+    if r.get("false_positive_rules"):
+        p("\nWrongly flagged, by rule:\n")
+        examples = {}
+        for path, rules in r.get("false_positive_files", []):
+            for rule in rules:
+                examples.setdefault(rule.split("@")[0], []).append(path)
+        for rule, n in sorted(r["false_positive_rules"].items(), key=lambda kv: -kv[1]):
+            p(f"- **{rule}** ({n}): " + ", ".join(f"`{x}`" for x in examples.get(rule, [])[:5]))
     if r.get("yara_false_positive_rules"):
         p("\nYARA rules that matched clean files (add to rules/yara-disabled.json):")
         for name, n in sorted(r["yara_false_positive_rules"].items(), key=lambda kv: -kv[1]):
