@@ -27,12 +27,13 @@ INDEX_HEAD = """# Detection reports
 One page per `detection-report` run worth keeping, written by `scripts/eval/publish_report.py`.
 How the three rates differ, and why the first one is the target: [scripts/eval/report.py](../../scripts/eval/report.py)
 and docs/roadmap.md, "Detection stream". Samples are the newest MalwareBazaar files per type on the
-day of the run (about 20 per type); malware never leaves the GitHub runner.
+day of the run (about 20 per type); malware never leaves the GitHub runner. "New samples only" leaves out samples an
+earlier run recorded facts of: checks are designed from those, so catching them proves little.
 
 Not for marketing copy until three weekly runs in a row are green and Hoan says so (22/12/2026).
 
-| Date | Time-split | Rules and heuristics alone | With hash lists | False positives | Samples | Run |
-|---|---:|---:|---:|---:|---:|---|
+| Date | Time-split | Rules and heuristics alone | New samples only | With hash lists | False positives | Samples | Run |
+|---|---:|---:|---:|---:|---:|---:|---|
 """
 
 
@@ -64,7 +65,7 @@ def index(out: str) -> str:
         t = s["total"]
         fresh = report.pct(t.get("fresh_caught", 0), t.get("fresh", 0)) if s.get("pack_published") else "–"
         rows.append(
-            f"| [{s['date']}]({s['date']}.md) | {fresh} | {report.pct(t['no_hash'], t['n'])} | {report.pct(t['any'], t['n'])} "
+            f"| [{s['date']}]({s['date']}.md) | {fresh} | {report.pct(t['no_hash'], t['n'])} | {report.pct(t.get('new_no_hash', 0), t.get('new', 0))} | {report.pct(t['any'], t['n'])} "
             f"| {s['false_positives']} of {s['clean']} | {t['n']} | [run]({s['run']}) |"
         )
     return INDEX_HEAD + "\n".join(rows) + "\n"
@@ -86,6 +87,7 @@ def main() -> None:
     ap.add_argument("run_id")
     ap.add_argument("--repo", default="craft-the-code/genra-av")
     ap.add_argument("--out", default=os.path.join(HERE, "..", "..", "docs", "detection"))
+    ap.add_argument("--earlier", nargs="*", default=[], help="run ids whose samples the checks were designed from")
     a = ap.parse_args()
     meta = json.loads(gh(["run", "view", a.run_id, "-R", a.repo, "--json", "createdAt,url,conclusion"]))
     date = meta["createdAt"][:10]
@@ -97,8 +99,13 @@ def main() -> None:
                 gh(["run", "download", a.run_id, "-R", a.repo, "-n", name, "-D", tmp])
             elif name == "malware-results":
                 raise SystemExit("the run has no malware results")
+        known = None
+        for run in a.earlier:
+            d = os.path.join(tmp, f"earlier-{run}")
+            gh(["run", "download", run, "-R", a.repo, "-n", "malware-results", "-D", d])
+            known = (known or set()) | {s["sha256"] for s in report.load_manifest(os.path.join(d, "manifest.json"))[0]}
         clean = [os.path.join(tmp, f) for f in sorted(os.listdir(tmp)) if f.startswith("clean-") and f.endswith(".jsonl")]
-        r = report.build(os.path.join(tmp, "malware.jsonl"), os.path.join(tmp, "manifest.json"), clean)
+        r = report.build(os.path.join(tmp, "malware.jsonl"), os.path.join(tmp, "manifest.json"), clean, known)
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, f"{date}.md"), "w", encoding="utf-8") as f:
         f.write(report.markdown(r, meta["url"]))

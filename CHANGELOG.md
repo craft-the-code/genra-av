@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
+## [0.5.0] - not released yet
+
 ### Added
 - Windows programs judged by their shape (detection stream). Suspicious, whoever made them: a
   signature that belongs to another file or a program changed after signing, and a program padded

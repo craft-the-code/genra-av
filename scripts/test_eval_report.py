@@ -84,6 +84,12 @@ class Rates(unittest.TestCase):
         self.assertIn("- **builtin.pe_packed** (1): `C:/bad.dll`", md)
         self.assertEqual([report.clean_kind(p) for p in ("a/b.PS1", "x.d\\LICENSE", "a.tar.gz")], ["scripts", "other", "archives"])
 
+    def test_samples_of_earlier_runs_are_kept_apart(self):
+        d = self.tmp.name
+        r = report.build(os.path.join(d, "malware.jsonl"), os.path.join(d, "manifest.json"), [], known={"a" * 64, "c" * 64})
+        self.assertEqual((r["total"]["new"], r["total"]["new_no_hash"]), (3, 1))
+        self.assertIn("On samples no earlier run had: 33 %", report.markdown(r))
+
     def test_a_corpus_scanned_in_part_is_said(self):
         self.assertEqual(self.r["clean_sources"], 1)
         self.assertGreater(self.r["clean_sources_listed"], 100)

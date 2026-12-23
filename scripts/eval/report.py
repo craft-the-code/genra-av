@@ -34,7 +34,7 @@ import datetime
 import json
 import os
 
-COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught", "unseen", "unseen_no_hash")
+COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught", "unseen", "unseen_no_hash", "new", "new_no_hash")
 
 
 def rows(path: str):
@@ -144,7 +144,8 @@ def clean_kind(path: str) -> str:
     return next((k for k, exts in KINDS.items() if ext in exts.split()), "other")
 
 
-def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
+def build(malware: str, manifest_path: str, clean: list[str], known: set[str] | None = None) -> dict:
+    """`known`: samples earlier runs recorded facts of, so ones the checks may have been designed from."""
     samples, published, committed = load_manifest(manifest_path)
     pack_time, engine_time = when(published), when(committed)
     info = {m["sha256"]: m for m in samples}
@@ -158,6 +159,8 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
             by_type[m["type"]]["fresh"] += 1
         if engine_time and seen and seen > engine_time:
             by_type[m["type"]]["unseen"] += 1
+        if known is not None and m["sha256"] not in known:
+            by_type[m["type"]]["new"] += 1
     missed_families = collections.Counter()
     misses = []
     asked_defender = False
@@ -181,6 +184,8 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
                 s["fresh_caught"] += 1
         if no_hash:
             s["no_hash"] += 1
+            if known is not None and r.get("sha256", "") not in known:
+                s["new_no_hash"] += 1
             if engine_time and seen and seen > engine_time:
                 s["unseen_no_hash"] += 1
         if any(f["rule"].startswith("yara.") for f in found):
@@ -259,6 +264,8 @@ def markdown(r: dict, run: str = "") -> str:
     p(f"- **Rules and heuristics alone: {pct(total['no_hash'], total['n'])}** of {total['n']} samples.")
     if r.get("engine_committed"):
         p(f"  On samples first seen after this engine was committed ({r['engine_committed']}): **{pct(total['unseen_no_hash'], total['unseen'])}** of {total['unseen']}. The rest may include samples the checks were designed from.")
+    if total.get("new"):
+        p(f"  **On samples no earlier run had: {pct(total['new_no_hash'], total['new'])}** of {total['new']}. The checks were designed from the others, so this is the figure to judge them by.")
     p(f"- With hash lists: {pct(total['any'], total['n'])} (upper bound: the lists and the samples both come from MalwareBazaar).")
     p(f"- False positives: **{r['false_positives']}** of {r['clean']} clean files" + (f", {r['clean_pinned']} of them from the pinned public corpus.\n" if r.get("clean_pinned") else " (the pinned public corpus was not among them).\n"))
     got, listed = r.get("clean_sources", 0), r.get("clean_sources_listed", 0)
