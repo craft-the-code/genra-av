@@ -87,8 +87,49 @@ pub const ENGINE: u32 = 6;
 /// [`scan_with`] plus the checks that need the file's name: disguised names, scripts and shortcuts
 /// by type, and what is inside archives (each entry scanned the same way, a few levels deep).
 pub fn scan_named(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>) -> Report {
-    // One YARA time budget for the file and every archive entry inside it.
-    yara::with_budget(|| extract::with_shared_budget(|| scan_named_at(name, bytes, archive::Scan { pack, reputation, depth: 0 })))
+    guarded(bytes, pack, reputation, || {
+        // One YARA time budget for the file and every archive entry inside it.
+        yara::with_budget(|| extract::with_shared_budget(|| scan_named_at(name, bytes, archive::Scan { pack, reputation, depth: 0 })))
+    })
+}
+
+/// Runs a scan so that a reader failing on one crafted or odd file ends neither the scan of all the
+/// others nor in silence: that file is reported as not checked, never as clean.
+fn guarded(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>, scan: impl FnOnce() -> Report) -> Report {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan)).unwrap_or_else(|_| {
+        let sha256 = hex::encode(Sha256::digest(bytes));
+        let allowed = pack.is_some_and(|p| p.allow_sha256.iter().any(|h| h.eq_ignore_ascii_case(&sha256)));
+        let mut findings = Vec::new();
+        if !allowed {
+            findings.push(Finding {
+                rule: "builtin.scan_failed".into(),
+                family: "unreadable".into(),
+                severity: Severity::Suspicious,
+                message_vi: "Genra gặp lỗi khi đọc tệp này nên chưa kiểm tra được: chỉ mở nếu bạn tin người gửi.".into(),
+                message_en: Some("Genra failed while reading this file, so it has not been checked: open it only if you trust the sender.".into()),
+                auto_quarantine: false,
+            });
+            if let Some(hit) = reputation.and_then(|r| r.lookup(&sha256)) {
+                findings.push(Finding {
+                    rule: format!("hash.{}", hit.file.trim_end_matches(".bin")),
+                    family: hit.family.clone(),
+                    severity: hit.severity,
+                    message_vi: format!("Tệp này khớp với mã độc đã biết ({}).", hit.source),
+                    message_en: Some(format!("This file matches known malware ({}).", hit.source)),
+                    auto_quarantine: hit.trusted,
+                });
+            }
+        }
+        let verdict = findings.iter().map(|f| f.severity).max();
+        Report { sha256, kind: extract::kind(bytes), vba_modules: Vec::new(), findings, verdict, allowed }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_reader_that_fails_is_reported_not_silent() {
+    let r = guarded(b"x", None, None, || panic!("a bug in a reader (expected in this test)"));
+    assert_eq!((r.verdict, r.findings[0].rule.as_str(), r.sha256.len()), (Some(Severity::Suspicious), "builtin.scan_failed", 64));
 }
 
 fn scan_named_at(name: &str, bytes: &[u8], scan: archive::Scan<'_>) -> Report {
