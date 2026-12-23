@@ -26,7 +26,8 @@ type Act =
   | { s: "repaired"; done: RepairDone; undoing: boolean; error: string }
   | { s: "quarantined"; q: api.Quarantined };
 type ReportState = { open: boolean; note: string; status: "idle" | "sending" | "done" | "error"; error: string };
-type Notice = { tone: Tone; text: string } | null;
+/** `restored`: a file just taken back from quarantine, with what can be done about it next. */
+type Notice = { tone: Tone; text: string; restored?: string } | null;
 
 const PAGES: { id: Page; icon: string }[] = [
   { id: "overview", icon: "house" },
@@ -90,6 +91,8 @@ const state = {
   compose: { open: false, text: "", copied: false },
   /** The repair plan for the threat on screen, computed while the user reads (Rust plan_repair). */
   plan: null as { path: string; status: "loading" | "ready" | "error"; preview: api.PlanPreview | null } | null,
+  /** Files the user said are fine, by content (kept on this computer). */
+  trusted: [] as api.Trusted[],
   installId: "",
   copied: false,
   notice: null as Notice,
@@ -630,7 +633,12 @@ function historyCard(): string {
 
 function noticeBlock(): string {
   const n = state.notice;
-  return n ? `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}</span></div>` : "";
+  if (!n) return "";
+  const next = n.restored
+    ? `<span class="actions"><button class="link" data-action="check-path" data-path="${esc(n.restored)}" data-fid="restored-check">${esc(t("restored.check"))}</button>
+      <button class="link" data-action="trust" data-path="${esc(n.restored)}" data-fid="restored-trust"${busyAttr("trust")}>${esc(t("trust.action"))}</button></span>`
+    : "";
+  return `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}${next}</span></div>`;
 }
 
 /** Days a repair or quarantine stays undoable (KEEP_DAYS in the journal and quarantine). */
@@ -707,6 +715,8 @@ function safeResult(r: ScanResult): string {
   if (rep.kind === "other") checked.push(t("result.safe.not_office"));
   else checked.push(rep.vba_modules.length ? t("result.safe.macro_quiet") : t("result.safe.no_macro"));
   checked.push(t("result.safe.no_match", { version: state.rules?.version ?? "" }));
+  // "Safe" must not hide what could not be looked at (a locked archive, a damaged one).
+  const notes = rep.findings.filter((f) => f.severity === "info" && f.family === "archive").map((f) => tr(f.message_vi, f.message_en));
   return `<section class="card hero result" aria-labelledby="res-title">
     ${icon("ok")}
     <div class="result-body">
@@ -717,6 +727,7 @@ function safeResult(r: ScanResult): string {
       </div>
       <div><h3 class="overline">${esc(t("result.safe.checked"))}</h3>
         <ul class="bullets ok">${checked.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
+      ${notes.length ? `<div class="notice warn" role="note">${icon("warn")}<span>${notes.map(esc).join(" ")}</span></div>` : ""}
       <div class="actions">
         <button class="btn" data-action="reveal" data-path="${esc(r.path)}" data-fid="reveal">${esc(t("result.reveal"))}</button>
         <button class="link" data-action="pick" data-fid="again">${esc(t("result.again"))}</button>
@@ -785,6 +796,13 @@ function threatTitle(r: ScanResult): string {
   return s === key ? t("result.malware.title") : s;
 }
 
+/** What to do about a suspicious file, by kind: macro advice helps nobody with a program. */
+function advice(r: ScanResult): string {
+  const key = `result.advice.${topFinding(r)?.family ?? ""}`;
+  const s = t(key);
+  return s === key ? t("result.advice.other") : s;
+}
+
 function threatBullets(r: ScanResult): string[] {
   const fam = topFinding(r)?.family ?? "";
   const plain = [1, 2, 3].map((i) => `result.does.${fam}.${i}`).filter((k) => t(k) !== k);
@@ -849,13 +867,18 @@ function threatResult(r: ScanResult): string {
       </div>
       <div><h3 class="overline">${esc(t(r.report.verdict === "malware" && !r.hash_only ? "result.what" : "result.why"))}</h3>
         <ul class="bullets ${tn}">${threatBullets(r).map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>
-      ${tn === "warn" && !r.hash_only ? `<p class="flat">${esc(t("result.suspicious.advice"))}</p>` : ""}
+      ${tn === "warn" && !r.hash_only ? `<p class="flat">${esc(advice(r))}</p>` : ""}
       ${status || `<div class="card inset plan"><h3 class="overline">${esc(t("result.plan"))}</h3><ul class="steps">${plan}</ul>${planNote}</div>`}
       <div class="actions">
         ${primary}
         <button class="link" data-action="details" data-fid="details" aria-expanded="${state.details}" aria-controls="details">${esc(
           t(state.details ? "result.details.hide" : "result.details"),
         )}</button>
+        ${
+          r.report.verdict === "suspicious" || r.hash_only
+            ? `<button class="link quiet push" data-action="trust" data-path="${esc(r.path)}" data-fid="trust"${busyAttr("trust")}>${esc(t("trust.action"))}</button>`
+            : ""
+        }
         ${
           state.report.status === "done"
             ? ""
@@ -1242,6 +1265,17 @@ function shellMenuToggle(): string {
     )}</span></span></label>`;
 }
 
+function trustedCard(): string {
+  const rows = state.trusted
+    .map(
+      (f) => `<li class="row"><div class="row-text"><div class="row-name">${esc(f.name)}</div><div class="row-sub">${esc(fmtWhen(f.at))}</div></div>
+        <button class="link" data-action="untrust" data-sha="${esc(f.sha256)}" data-fid="untrust-${esc(f.sha256.slice(0, 12))}"${busyAttr(`untrust:${f.sha256}`)}>${esc(t("trust.remove"))}<span class="sr-only"> ${esc(f.name)}</span></button></li>`,
+    )
+    .join("");
+  return `<section class="card" aria-labelledby="trusted-title"><h3 id="trusted-title">${esc(t("trust.title"))}</h3>
+    <p class="muted flat">${esc(t("trust.text"))}</p>${rows ? `<ul class="rows">${rows}</ul>` : `<p class="empty">${esc(t("trust.empty"))}</p>`}</section>`;
+}
+
 function settingsPage(): string {
   const radio = (name: string, value: string, label: string, checked: boolean) =>
     `<label class="choice"><input type="radio" name="${name}" value="${value}" data-fid="${name}-${value}"${checked ? " checked" : ""}><span>${esc(label)}</span></label>`;
@@ -1276,6 +1310,7 @@ function settingsPage(): string {
           )}</button>
         </div>
       </section>
+      ${trustedCard()}
       <section class="card"><h3>${esc(t("settings.rules"))}</h3>
         ${
           r
@@ -1667,8 +1702,11 @@ async function quarantine() {
 
 async function doUndo(u: Undo) {
   try {
-    await api.undo(u);
-    state.notice = { tone: "ok", text: t("done.undone") };
+    const back = await api.undo(u);
+    state.notice =
+      u.type === "quarantine" && back[0]
+        ? { tone: "ok", text: t("restored.text", { name: baseName(back[0]) }), restored: back[0] }
+        : { tone: "ok", text: t("done.undone") };
     if (state.page === "scan") {
       state.act = { s: "idle" };
       state.scan = { status: "idle" };
@@ -1706,6 +1744,24 @@ async function startQuick(scope: ScanScope = "quick") {
       render();
     }
   }
+}
+
+/** "Đừng báo tệp này nữa": Genra leaves this exact content alone; a changed file is checked again. */
+async function trust(path: string) {
+  try {
+    await api.trustFile(path);
+    state.trusted = await api.trustedFiles();
+    state.guardHits = state.guardHits.filter((h) => h.path !== path);
+    state.quick.handled.add(path);
+    state.notice = { tone: "ok", text: t("trust.done", { name: baseName(path) }) };
+    if (state.scan.status === "done" && state.scan.result.path === path) {
+      state.scan = { status: "idle" };
+      state.act = { s: "idle" };
+    }
+  } catch (e) {
+    state.notice = { tone: "warn", text: String(e) === "malware" ? t("trust.malware") : t("trust.failed", { detail: String(e) }) };
+  }
+  render();
 }
 
 async function sendReport() {
@@ -1904,6 +1960,18 @@ root.addEventListener("click", (ev) => {
     case "link":
       void api.openLink(el.dataset.which as "privacy" | "terms" | "source");
       break;
+    case "trust":
+      void withPending("trust", () => trust(el.dataset.path ?? ""));
+      break;
+    case "check-path":
+      go("scan");
+      void scanPath(el.dataset.path ?? "");
+      break;
+    case "untrust":
+      void withPending(`untrust:${el.dataset.sha}`, async () => {
+        state.trusted = await api.untrustFile(el.dataset.sha ?? "");
+      });
+      break;
     case "report-open":
       state.report.open = !state.report.open;
       render();
@@ -2058,6 +2126,7 @@ async function start() {
     state.loaded.settings = true;
   });
   void fill(api.installId(), (id) => (state.installId = id));
+  void fill(api.trustedFiles(), (l) => (state.trusted = l));
   // The Explorer entry follows the setting, labelled in the window's language (Windows only).
   void fill(api.shellMenu(getLang()), (m) => (state.shellMenu = m));
   void fill(api.guardStatus(), (g) => (state.guard = state.guard ?? g));

@@ -65,6 +65,14 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
+- "Đừng báo tệp này nữa" on a suspicious file, and after taking a file back from quarantine: Genra
+  leaves that exact content alone from then on, and checks it again if it changes. The list stays on
+  the computer and is shown in Cài đặt. A file rated malware can only be trusted after it was
+  quarantined and taken back.
+- Advice for the kind of file at hand (a program, a shortcut, an archive, a remote-control tool)
+  instead of macro advice for everything, names for every kind of finding in both languages, and a
+  note on "An toàn" when part of an archive could not be looked at.
+
 ### Changed
 - Scans use several threads (half the processors, four at most), so a folder is read about three times
   faster on a computer with eight or more; findings keep their order, "Dừng" now stops between files

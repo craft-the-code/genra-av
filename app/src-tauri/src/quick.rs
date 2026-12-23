@@ -94,6 +94,7 @@ pub fn checked_quiet(report: genra_av_core::Report, path: &Path, rules: &Loaded)
 /// [`checked`], asking Defender only when `defender` is true. Also says what asking did.
 fn checked_with(mut report: genra_av_core::Report, path: &Path, rules: &Loaded, defender: bool) -> (genra_av_core::Report, Outcome) {
     genra_av_machine::rails::signed_file_rail(&mut report, path);
+    crate::trusted::apply(&mut report);
     let disabled = &rules.pack.disabled;
     // Past the scan's budget, an answer Defender already gave is still used: it costs nothing.
     let outcome = if defender { defender::second_opinion(&mut report, path, disabled) } else { defender::remembered_opinion(&mut report, path, disabled) };
@@ -160,6 +161,8 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
             let hash_only = hash_only(&report);
             ScanResult { name: crate::util::file_name(&h.path), path: h.path.to_string_lossy().into_owned(), size, hash_only, report }
         })
+        // A file the user trusts is no finding any more.
+        .filter(|r| r.report.verdict.is_some_and(|v| v >= Severity::Suspicious))
         .collect();
     QuickResult {
         at: crate::util::now(),

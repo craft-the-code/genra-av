@@ -13,6 +13,7 @@ mod repair;
 mod settings;
 mod shell;
 mod tray;
+mod trusted;
 mod util;
 
 use allow::Allow;
@@ -448,6 +449,9 @@ async fn undo(app: AppHandle, undo: Undo) -> Result<Vec<String>, repair::Failure
     .map_err(|e| failure("other", e))??;
     for p in &restored {
         st.allow(p);
+        if matches!(undo, Undo::Quarantine { .. }) {
+            trusted::taken_back(p);
+        }
     }
     if let Ok(mut h) = st.history.lock() {
         let _ = h.mark_undone(&undo);
@@ -1000,6 +1004,35 @@ async fn report_false_positive(st: State<'_, AppState>, sha256: String, rule_id:
     post_report(&st.data, "false_positive", &sha256, rule_id, note).await
 }
 
+/// "Đừng báo tệp này nữa": the file's content as it is now is left alone from here on.
+#[tauri::command]
+async fn trust_file(app: AppHandle, path: String) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let p = st.allowed(&path)?;
+    let rules = st.rules();
+    tauri::async_runtime::spawn_blocking(move || {
+        let size = std::fs::metadata(&p).map_err(|e| format!("read: {e}"))?.len();
+        let report = quick::checked_quiet(quick::scan_path(&p, size, &rules)?, &p, &rules);
+        if !trusted::may_trust(&p, &report) {
+            return Err("malware".into());
+        }
+        trusted::add(&report.sha256, &util::file_name(&p)).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn trusted_files() -> Vec<trusted::Trusted> {
+    trusted::list()
+}
+
+#[tauri::command]
+fn untrust_file(sha256: String) -> Result<Vec<trusted::Trusted>, String> {
+    trusted::remove(&sha256).map_err(|e| format!("{e:#}"))?;
+    Ok(trusted::list())
+}
+
 /// One update attempt: on success swap the loaded rules; always record the outcome.
 async fn update_once(app: &AppHandle) {
     let st = app.state::<AppState>();
@@ -1130,6 +1163,7 @@ pub fn run() {
                 let _ = j.purge_expired();
             }
             let settings = Settings::load(&data);
+            trusted::load(&data);
             let state = AppState {
                 rules: RwLock::new(Arc::new(packs::load(&data))),
                 status: Mutex::new(packs::read_status(&data)),
@@ -1232,7 +1266,10 @@ pub fn run() {
             set_autostart,
             online_lookup,
             set_online_lookup,
-            report_false_positive
+            report_false_positive,
+            trust_file,
+            trusted_files,
+            untrust_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building Genra AV")
