@@ -3,7 +3,7 @@
 //! guessing magic numbers. Run when a builder changes, then commit the files:
 //!   cargo test -p genra-av-core --lib write_fuzz_seeds -- --ignored
 
-use crate::{cabinet, extract, heur, iso, pdf, pe, rar, rtf, sevenz, tar};
+use crate::{cabinet, extract, heur, iso, msi, pdf, pe, rar, rtf, sevenz, tar};
 use std::path::PathBuf;
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
@@ -70,6 +70,9 @@ fn write_fuzz_seeds() {
     put("scan", "7z", &scan_seed(13, &seven));
     put("scan", "cab", &scan_seed(14, &cab));
     put("scan", "tar.gz", &scan_seed(16, &tar::tests::gzip(&tar)));
+    let msi = msi::tests::build(&[("ProductName", "A"), ("C", "cmd /c")], &[(34, "D", "[C] a.exe"), (38, "", "x = 1")], &[("f1", "A~1.EXE|a b.exe")], &[("media1.cab", &cab), ("Binary.h.js", js)]);
+    put("msi", "actions-and-cabinet.msi", &msi);
+    put("scan", "msi", &scan_seed(11, &msi));
     put("scan", "docm", &scan_seed(0, &docm));
     put("scan", "vbaProject.xls", &scan_seed(1, &vba));
     put("scan", "zip", &scan_seed(2, &zip));

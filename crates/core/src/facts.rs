@@ -4,7 +4,7 @@
 //! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
 //! no code, no names from inside a document beyond archive entry names.
 
-use crate::{cabinet, extract, heur, iso, pdf, pe, rar, sevenz, tar};
+use crate::{cabinet, extract, heur, iso, msi, pdf, pe, rar, sevenz, tar};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -105,6 +105,9 @@ pub struct Facts {
     pub archive: Vec<ZipName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
+    /// Windows installer: what kinds of actions it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msi: Option<msi::Shape>,
     /// OLE2 storage and stream paths (Office 97-2003 files, MSI, encrypted OOXML), at most 60.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ole: Vec<String>,
@@ -226,6 +229,8 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
     } else {
         Vec::new()
     };
+    let msi = if m == "ole" { msi::shape(b) } else { None };
+    let commands = msi.as_ref().map(|s| s.commands.clone()).filter(|c| !c.is_empty());
     Facts {
         sha256: hex::encode(Sha256::digest(b)),
         size: b.len() as u64,
@@ -245,7 +250,8 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
             "tar" => tar::list(b).into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size as u64, encrypted: false, hidden: false }).collect(),
             _ => Vec::new(),
         },
-        text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
+        text: commands.map(|c| text_facts(c.as_bytes())).or_else(|| (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)]))),
+        msi,
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
         pdf: (m == "pdf").then(|| pdf::keys(b)),
         iso: if m == "iso" { iso::list(b).into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },

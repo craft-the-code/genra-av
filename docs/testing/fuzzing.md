@@ -17,6 +17,7 @@ nightly toolchain). The directory is outside the main workspace so stable builds
 | `sevenz` | 7z headers and every block's decoder, under the scanner's memory limit. |
 | `cabinet` | Cabinet headers and the stored, MSZIP and LZX blocks. |
 | `tar` | tar entries and their ranges; gzip. |
+| `msi` | Windows installers: the string pool, the tables that say what runs, the files carried. |
 | `rtf` | RTF objects (hex between control words), and the equations and links inside OLE2 files. |
 
 ## Run
@@ -33,13 +34,14 @@ magic numbers. libFuzzer keeps what it finds new in `corpus/` (ignored by Git).
 
 Without nightly, the same targets build on the pinned stable compiler, with coverage guidance and
 overflow checks but no AddressSanitizer (the readers have no `unsafe` code, so panics, hangs and
-memory growth are what matters):
+memory growth are what matters). The linker argument is for macOS: `sevenz-rust2` also builds a
+shared library, which finds the coverage hooks only once the fuzzer loads it:
 
 ```bash
 cd fuzz
 RUSTFLAGS="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
   -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table \
-  -Cdebug-assertions -Coverflow-checks" cargo build --release --target aarch64-apple-darwin
+  -Cdebug-assertions -Coverflow-checks -Clink-arg=-Wl,-undefined,dynamic_lookup" cargo build --release --target aarch64-apple-darwin
 mkdir -p corpus/scan
 target/aarch64-apple-darwin/release/scan corpus/scan seeds/scan -max_total_time=600 -rss_limit_mb=2048 -timeout=15
 ```

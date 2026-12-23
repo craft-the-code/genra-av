@@ -105,3 +105,10 @@ path = "fuzz_targets/tar.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "msi"
+path = "fuzz_targets/msi.rs"
+test = false
+doc = false
+bench = false

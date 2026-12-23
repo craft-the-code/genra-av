@@ -31,5 +31,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 cab = "0.6"
+msi = "0.10"
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["ppmd", "bzip2", "compress", "util"] }
 uuid = "1"

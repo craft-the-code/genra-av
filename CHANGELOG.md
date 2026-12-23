@@ -22,6 +22,12 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - Archives: 7z, cabinet (.cab), tar and gzip are unpacked and scanned like zip files, and an archive
   inside an archive is opened four levels deep (two before), all on the existing byte budget plus a
   cap of 20,000 entries. Entries are unpacked one at a time, so memory stays at the largest one.
+- Windows installers (.msi): the tables that say what runs during the installation, the programs it
+  uses, and every installed file in its cabinets under its real name. Suspicious: a command or
+  script that fetches and runs code or hides it, and an unattended remote-control agent
+  (ScreenConnect Client, Atera, Action1...; also as an .exe, signed or not), since whoever built the
+  package can then control the computer without asking. TeamViewer, AnyDesk and UltraViewer are not
+  flagged. Installers are no longer mistaken for Office files with unreadable macros.
 - RAR archives (4 and 5) and disk images (.iso, .img). File names are listed; what is stored without
   compression is scanned like a zip's entries. Compressed RAR entries are judged by name only (RAR's
   decoder is not open source).

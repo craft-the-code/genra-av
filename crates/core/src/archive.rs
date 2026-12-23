@@ -1,4 +1,4 @@
-//! Archives and disk images: zip, RAR, 7z, cabinet, tar, gzip and ISO. Each entry is scanned like a
+//! Archives, disk images and installers: zip, RAR, 7z, cabinet, tar, gzip, ISO and MSI. Each entry is scanned like a
 //! file of its own, archives inside archives included, then the entries are looked at together: what
 //! makes a lure is often not one file but how they sit side by side (a signed program under a new
 //! name next to a planted library, a shortcut beside a hidden program).
@@ -10,7 +10,8 @@
 use crate::extract::{self, Kind};
 use crate::pe::{self, Pe};
 use crate::rules::{Pack, Severity};
-use crate::{cabinet, heur, iso, rar, reputation, scanner, sevenz, tar, Finding};
+use crate::{cabinet, heur, iso, msi, rar, reputation, scanner, sevenz, tar, Finding};
+use std::collections::HashMap;
 
 /// How deep archives inside archives are opened.
 pub(crate) const MAX_DEPTH: usize = 4;
@@ -113,6 +114,9 @@ fn label(b: &[u8]) -> Option<&'static str> {
         Some("rar")
     } else if sevenz::is_7z(b) {
         Some("7z")
+    } else if extract::kind(b) == Kind::Ole {
+        // Settled when it is opened: other OLE2 files are documents.
+        Some("msi")
     } else if cabinet::is_cab(b) {
         Some("cab")
     } else if tar::is_gzip(b) {
@@ -176,10 +180,20 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             sevenz::read(b, &l, PACKED_CAP, budget, |i, d| r.entry(i, d));
         }
         "cab" => {
-            let mut l = cabinet::list(b);
-            l.files.truncate(MAX_ENTRIES);
-            r.entries = l.files.iter().map(|f| Entry { path: f.name.clone(), size: f.size as u64, encrypted: false, hidden: f.hidden }).collect();
-            cabinet::read(b, &l, PACKED_CAP, budget, |i, d| r.entry(i, d));
+            r.cabinet(b, &HashMap::new(), budget);
+        }
+        "msi" => {
+            let Some(mut m) = msi::open(b) else { return Vec::new() };
+            r.out = msi::table_findings(&mut m);
+            // One budget for all its cabinets.
+            let end = extract::shared_left().saturating_sub(extract::ZIP_BUDGET);
+            msi::each_carried(&mut m, |c| match c {
+                msi::Carried::Cabinet(cab, names) => r.cabinet(&cab, &names, extract::shared_left().saturating_sub(end) as usize) && extract::shared_left() > end,
+                msi::Carried::Helper(name, data) => {
+                    r.entries.push(Entry { path: name, size: data.len() as u64, encrypted: false, hidden: false });
+                    r.entry(r.entries.len() - 1, Some(&data))
+                }
+            });
         }
         "gz" => {
             // "a.tar.gz" holds a.tar; a name inside the header wins over the file's own.
@@ -234,6 +248,25 @@ impl Reader<'_> {
                 format!("The {format} archive hides even its file names behind a password: nothing inside can be checked."),
             )
         });
+    }
+
+    /// The files of a cabinet, under the names the installer gives them when it has any.
+    fn cabinet(&mut self, b: &[u8], names: &HashMap<String, String>, budget: usize) -> bool {
+        let mut l = cabinet::list(b);
+        l.files.truncate(MAX_ENTRIES);
+        let first = self.entries.len();
+        self.entries.extend(l.files.iter().map(|f| Entry {
+            path: names.get(&f.name).unwrap_or(&f.name).clone(),
+            size: f.size as u64,
+            encrypted: false,
+            hidden: f.hidden,
+        }));
+        let mut more = true;
+        cabinet::read(b, &l, PACKED_CAP, budget, |i, d| {
+            more = self.entry(first + i, d);
+            more
+        });
+        more
     }
 
     /// One entry, with its bytes when they could be read. False: the budget is spent, stop.
@@ -307,6 +340,10 @@ impl Reader<'_> {
 
     /// What the entries say side by side, when none of them said anything alone. One finding.
     fn together(&mut self) {
+        // An installer's files get their folders and attributes from its tables, not from here.
+        if self.label == "msi" {
+            return;
+        }
         let f = self.system_folder().or_else(|| self.hidden_program()).or_else(|| self.planted_library());
         self.out.extend(f);
     }

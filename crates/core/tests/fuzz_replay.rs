@@ -47,6 +47,12 @@ fn run(target: &str, data: &[u8]) {
         }
         "sevenz" => genra_av_core::sevenz::read(data, &genra_av_core::sevenz::list(data), 1 << 20, 1 << 22, |_, _| true),
         "cabinet" => genra_av_core::cabinet::read(data, &genra_av_core::cabinet::list(data), 1 << 20, 1 << 22, |_, _| true),
+        "msi" => {
+            let _ = genra_av_core::msi::shape(data);
+            if let Some(mut m) = genra_av_core::msi::open(data) {
+                let _ = genra_av_core::msi::table_findings(&mut m);
+            }
+        }
         "tar" => {
             for e in genra_av_core::tar::list(data) {
                 let _ = &data[e.offset..e.offset + e.size];

@@ -83,6 +83,8 @@ pub fn facts(bytes: &[u8]) -> Facts {
     let mut f = Facts::default();
     let mut budget = Budget::new(ZIP_BUDGET);
     match kind(bytes) {
+        // An installer is a database, not a document: its streams are read by the archive check.
+        Kind::Ole if crate::msi::open(bytes).is_some() => {}
         Kind::Ole => ole_vba(bytes, &mut f, &mut budget, 0),
         Kind::Zip => {
             if zip_vba(bytes, &mut f, &mut budget, 0).is_err() {

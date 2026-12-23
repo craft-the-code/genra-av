@@ -37,7 +37,7 @@ const RUNS: &[&str] = &[
     "-enc ", "-e ", "start \"\"", "start /b",
 ];
 
-fn finding(rule: &str, family: &str, vi: &str, en: &str) -> Finding {
+pub(crate) fn finding(rule: &str, family: &str, vi: &str, en: &str) -> Finding {
     Finding {
         rule: rule.into(),
         family: family.into(),
@@ -243,15 +243,42 @@ fn broad_defender_exclusion(line: &str) -> bool {
     })
 }
 
+/// A command an installer runs. Setup programs start hidden PowerShell with a script file, change
+/// the firewall and open a web page at the end; none of that counts. Code that is encoded on the
+/// line, or fetched from the web and run, does.
+pub(crate) fn installer_command(line: &str) -> Vec<Finding> {
+    let l = line.to_ascii_lowercase();
+    let encoded = l.contains("powershell") && {
+        let words: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
+        encoded_command(&words)
+    };
+    let fetches = has_web_address(&l) && DOWNLOADS.iter().any(|k| l.contains(k)) && strong_download_sign(&l) && (RUNS.iter().any(|k| l.contains(k)) || l.contains("msiexec"));
+    let mshta = l.contains("mshta") && has_web_address(&l);
+    if !(encoded || fetches || mshta) {
+        return Vec::new();
+    }
+    vec![finding(
+        "builtin.installer_fetches_code",
+        "script",
+        "Lệnh này lấy mã từ Internet hoặc chạy mã bị giấu: trình cài đặt bình thường không cần làm vậy.",
+        "The command fetches code from the internet or runs code that is hidden: an ordinary installer has no need to.",
+    )]
+}
+
+/// `-enc` and its short forms followed by base64.
+fn encoded_command(words: &[&str]) -> bool {
+    words.windows(2).any(|w| {
+        matches!(w[0], "-e" | "-ec" | "-enc" | "-encodedcommand" | "/enc" | "/e")
+            && w[1].len() >= 16
+            && w[1].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    })
+}
+
 /// One batch line that starts PowerShell out of sight with the code on the line itself, or with it
 /// encoded. A hidden window with `-File` is how scheduled admin scripts run.
 fn hidden_powershell(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
-    let encoded = words.windows(2).any(|w| {
-        matches!(w[0], "-e" | "-ec" | "-enc" | "-encodedcommand" | "/enc" | "/e")
-            && w[1].len() >= 16
-            && w[1].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-    });
+    let encoded = encoded_command(&words);
     let hidden = words.windows(2).any(|w| w[1].starts_with("hidden") && ["-w", "-win", "-windowstyle", "/w"].contains(&w[0]));
     let from_file = words.iter().any(|w| matches!(*w, "-file" | "-f" | "/file"));
     encoded || (hidden && !from_file)

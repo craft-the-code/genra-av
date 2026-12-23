@@ -10,6 +10,7 @@ pub mod facts;
 mod fuzz_seeds;
 pub mod heur;
 pub mod iso;
+pub mod msi;
 pub mod ovba;
 pub mod paths;
 pub mod pdf;

@@ -51,6 +51,10 @@ fn judge(name: &str, size: u64, p: &Pe) -> Vec<Finding> {
             "The program is stuffed with tens of megabytes of nothing: how malware grows too large for antivirus to check.",
         ));
     }
+    // Signed by its real maker, which says nothing about who it answers to.
+    if let Some(product) = p.product_name.as_deref().filter(|n| !p.dll && crate::msi::remote_agent(n)) {
+        out.push(crate::msi::remote_agent_finding(product));
+    }
     if p.signed && !p.signature_altered {
         return out;
     }
@@ -210,6 +214,13 @@ mod tests {
         assert_eq!(rules("chrome.exe", &app("Google LLC")), ["fake_publisher"]);
         assert!(rules("chrome.exe", &sign(&app("Google LLC"))).is_empty());
         assert!(rules("app.exe", &app("Cong ty ABC")).is_empty());
+    }
+
+    #[test]
+    fn remote_control_agents_count_even_when_signed() {
+        let app = |product: &str| sign(&with_resources(&[(".text", CODE, vec![0x90; 4096])], &[], &[(16, &version(&[("ProductName", product)]))]));
+        assert_eq!(findings("a.exe", &app("ScreenConnect Client"))[0].rule, "builtin.remote_control_agent");
+        assert!(findings("a.exe", &app("UltraViewer")).is_empty());
     }
 
     #[test]

@@ -99,6 +99,10 @@ def shape(facts: dict | None) -> str:
         inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in entries})
         locked = any(e.get("encrypted") for e in entries)
         return f"{m} of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
+    if facts.get("msi"):
+        i = facts["msi"]
+        told = (facts.get("text") or {}).get("tokens", [])[:4]
+        return f"msi, actions {'/'.join(i.get('actions', {})) or 'none'}" + (", remote agent" if i.get("remote_agent") else "") + (f", {', '.join(told)}" if told else "")
     if m == "text" and facts.get("text"):
         t = facts["text"]
         return "text " + (", ".join(t.get("tokens", [])[:5]) or "no telling words") + (f", token {t['longest_token']}" if t.get("longest_token", 0) > 1000 else "")

@@ -194,6 +194,8 @@ pub struct Pe {
     /// from inside a sample.
     #[serde(skip)]
     pub original_name: Option<String>,
+    #[serde(skip)]
+    pub product_name: Option<String>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -393,6 +395,7 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
                 pe.has_version_info = true;
                 pe.claims_publisher = pe.claims_publisher.or_else(|| version_text(data, "CompanyName").and_then(|v| ALWAYS_SIGNED.iter().copied().find(|p| v == *p)));
                 pe.original_name = pe.original_name.take().or_else(|| version_text(data, "OriginalFilename"));
+                pe.product_name = pe.product_name.take().or_else(|| version_text(data, "ProductName"));
             }
             // Droppers often put a length before the program they carry.
             if (0..=16).any(|o| data.get(o..).is_some_and(is_pe)) {
