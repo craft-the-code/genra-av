@@ -4,6 +4,8 @@
 //! million sections, an endless import list) from costing more than a normal program.
 
 use serde::Serialize;
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 const MAX_SECTIONS: usize = 96;
 const MAX_DLLS: usize = 256;
@@ -72,6 +74,54 @@ const PACKER_SECTIONS: &[(&str, &str)] = &[
     (".packed", "packed"),
 ];
 
+/// Size of the pieces a program is cut into to tell random-looking data from filler.
+const BLOCK: usize = 4096;
+/// Most resource entries looked at (icons, dialogs, version data: real programs have hundreds).
+const MAX_RESOURCES: usize = 4096;
+
+/// Starts of formats that are compressed by design: a program full of pictures, fonts or archives
+/// looks as random as an encrypted payload. Four bytes at least, so chance hits stay rare.
+const COMPRESSED_FORMATS: &[&[u8]] = &[
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff\xe0",
+    b"\xff\xd8\xff\xe1",
+    b"\xff\xd8\xff\xdb",
+    b"PK\x03\x04",
+    b"7z\xbc\xaf\x27\x1c",
+    b"Rar!\x1a\x07",
+    b"\x1f\x8b\x08\x00",
+    b"\x1f\x8b\x08\x08",
+    b"\xfd7zXZ\x00",
+    b"\x28\xb5\x2f\xfd",
+    b"\x04\x22\x4d\x18",
+    b"MSCF\x00\x00\x00\x00",
+    b"wOF2",
+    b"wOFF",
+    b"OggS",
+    b"ftypisom",
+    b"ftypmp42",
+    b"costura.",
+    b"python3",
+    b"NullsoftInst",
+];
+
+/// Publishers whose Windows programs are always signed, as they write their name in the version
+/// information. A program that claims one of them without a signature is dressed up.
+const ALWAYS_SIGNED: &[&str] = &[
+    "Google LLC",
+    "Google Inc.",
+    "Adobe Inc.",
+    "Adobe Systems Incorporated",
+    "Mozilla Corporation",
+    "Zoom Video Communications, Inc.",
+    "Telegram FZ-LLC",
+    "Valve Corporation",
+    "Dropbox, Inc.",
+    "TeamViewer Germany GmbH",
+    "VNG Corp.",
+    "VNG Corporation",
+];
+
 /// Markers .NET obfuscators write into the assemblies they protect.
 const DOTNET_OBFUSCATORS: &[(&[u8], &str)] = &[
     (b"ConfusedByAttribute", "ConfuserEx"),
@@ -110,8 +160,12 @@ pub struct Pe {
     pub dlls: Vec<String>,
     pub functions: usize,
     pub notable_imports: Vec<String>,
-    /// An Authenticode signature is present (not checked here: see `yara`'s signer rail).
+    /// An Authenticode signature is present (who signed is not checked here: the machine crate's
+    /// signed-file rail asks Windows).
     pub signed: bool,
+    /// The signature was made for a different file: its digest is not this file's. Copying a
+    /// certificate table from a real program is a common trick; a patched program looks the same.
+    pub signature_altered: bool,
     pub dotnet: bool,
     pub dotnet_obfuscator: Option<String>,
     pub has_version_info: bool,
@@ -124,6 +178,18 @@ pub struct Pe {
     pub packer: Option<String>,
     /// Bytes of executable sections with entropy above 7.2, over all executable bytes.
     pub packed_ratio: f32,
+    /// Share of the file (4 KB pieces, 0 to 1) that looks encrypted or compressed.
+    pub random_ratio: f32,
+    /// The file holds a format that is compressed by design (pictures, archives, fonts).
+    pub compressed_formats: bool,
+    /// Bytes in pieces that are nothing but one repeated value: padding.
+    pub filler: u64,
+    /// Bytes of the largest whole program found in the resources.
+    pub embedded_program: u64,
+    /// A compiled AutoIt script.
+    pub autoit: bool,
+    /// The version information names a publisher that always signs its programs.
+    pub claims_publisher: Option<&'static str>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -316,12 +382,18 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
             }
         }
 
-    // Version information: a resource of type 16 at the root.
     let (res, _) = dir(2);
-    if let Some(r) = (res != 0).then(|| rva_to_offset(&raws, res)).flatten() {
-        let named = u16_at(b, r + 12).unwrap_or(0) as usize;
-        let ids = u16_at(b, r + 14).unwrap_or(0) as usize;
-        pe.has_version_info = (named..(named + ids).min(named + 64)).any(|i| u32_at(b, r + 16 + i * 8) == Some(16));
+    if let Some(root) = (res != 0).then(|| rva_to_offset(&raws, res)).flatten() {
+        for (kind, data) in resources(b, &raws, root) {
+            if kind == Some(16) {
+                pe.has_version_info = true;
+                pe.claims_publisher = pe.claims_publisher.or_else(|| claimed_publisher(data));
+            }
+            // Droppers often put a length before the program they carry.
+            if (0..=16).any(|o| data.get(o..).is_some_and(is_pe)) {
+                pe.embedded_program = pe.embedded_program.max(data.len() as u64);
+            }
+        }
     }
 
     // Overlay: bytes after the sections, without the signature (which sits at the end).
@@ -338,6 +410,24 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
         pe.installer = installer(&[], b);
     }
 
+    if pe.signed {
+        pe.signature_altered = !signature_covers(b, opt + 64, dirs_at + 4 * 8, sec_off as usize, sec_size as usize);
+    }
+    let body = if pe.signed { &b[..(sec_off as usize).min(b.len())] } else { b };
+    let mut random = 0u64;
+    for block in body.chunks(BLOCK) {
+        let e = entropy(block);
+        if e >= 7.8 {
+            random += block.len() as u64;
+        } else if block.iter().all(|&c| c == block[0]) {
+            pe.filler += block.len() as u64;
+        }
+    }
+    pe.random_ratio = ((random as f64 / body.len().max(1) as f64) * 100.0).round() as f32 / 100.0;
+    // Only worth the search when something looks random.
+    pe.compressed_formats = pe.random_ratio >= 0.2 && COMPRESSED_FORMATS.iter().any(|m| memchr::memmem::find(b, m).is_some());
+    pe.autoit = memchr::memmem::find(b, b"AU3!EA06").is_some() || memchr::memmem::find(b, b"AU3!EA05").is_some();
+
     if pe.dotnet {
         pe.dotnet_obfuscator = DOTNET_OBFUSCATORS
             .iter()
@@ -345,6 +435,79 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
             .map(|(_, n)| n.to_string());
     }
     Some(pe)
+}
+
+/// The resource leaves (type id when it has one, data), read three levels deep: type, name, language.
+fn resources<'a>(b: &'a [u8], raws: &[Raw], root: usize) -> Vec<(Option<u32>, &'a [u8])> {
+    let mut out = Vec::new();
+    let mut left = MAX_RESOURCES;
+    let mut stack = vec![(root, 0usize, None)];
+    while let Some((at, depth, kind)) = stack.pop() {
+        let entries = u16_at(b, at.saturating_add(12)).unwrap_or(0) as usize + u16_at(b, at.saturating_add(14)).unwrap_or(0) as usize;
+        for i in 0..entries {
+            if left == 0 {
+                return out;
+            }
+            left -= 1;
+            let e = at + 16 + i * 8;
+            let (Some(id), Some(off)) = (u32_at(b, e), u32_at(b, e + 4)) else { break };
+            let kind = if depth == 0 { (id >> 31 == 0).then_some(id) } else { kind };
+            let next = root + (off & 0x7fff_ffff) as usize;
+            if off >> 31 == 1 {
+                if depth < 2 {
+                    stack.push((next, depth + 1, kind));
+                }
+            } else if let (Some(rva), Some(size)) = (u32_at(b, next), u32_at(b, next + 4))
+                && let Some(o) = rva_to_offset(raws, rva)
+                && o <= b.len()
+            {
+                out.push((kind, &b[o..o.saturating_add(size as usize).min(b.len())]));
+            }
+        }
+    }
+    out
+}
+
+/// The CompanyName of a version resource, when it is one of [`ALWAYS_SIGNED`].
+fn claimed_publisher(version: &[u8]) -> Option<&'static str> {
+    let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let version = &version[..version.len().min(64 * 1024)];
+    let key = wide("CompanyName\0");
+    let at = memchr::memmem::find(version, &key)? + key.len();
+    // The value starts on the next 4-byte boundary, so up to two zero characters come first.
+    let value: Vec<u16> = version[at..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).skip_while(|&c| c == 0).take_while(|&c| c != 0).take(80).collect();
+    let value = String::from_utf16_lossy(&value);
+    ALWAYS_SIGNED.iter().copied().find(|p| value.trim() == *p)
+}
+
+/// Whether the certificate table holds this file's own Authenticode digest: the hash of everything
+/// but the checksum, the certificate table's directory entry and the table itself. The digest is
+/// looked for as bytes, which needs no ASN.1 reader and cannot wrongly accuse a real signature.
+fn signature_covers(b: &[u8], checksum_at: usize, cert_entry_at: usize, cert_at: usize, cert_size: usize) -> bool {
+    let (Some(head), Some(middle), Some(body), Some(cert)) =
+        (b.get(..checksum_at), b.get(checksum_at + 4..cert_entry_at), b.get(cert_entry_at + 8..cert_at), b.get(cert_at..cert_at + cert_size))
+    else {
+        // Headers that overlap: not something a signing tool wrote.
+        return false;
+    };
+    let tail = &b[cert_at + cert_size..];
+    fn digest<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
+        let mut h = D::new();
+        for p in parts {
+            h.update(p);
+        }
+        h.finalize().to_vec()
+    }
+    let parts = [head, middle, body, tail];
+    let in_cert = |d: Vec<u8>| memchr::memmem::find(cert, &d).is_some();
+    // The digest's algorithm is named in the table (its object identifier), so usually one runs.
+    let names = |oid: &[u8]| memchr::memmem::find(cert, oid).is_some();
+    (names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]) && in_cert(digest::<Sha256>(&parts)))
+        || (names(&[0x2b, 0x0e, 0x03, 0x02, 0x1a]) && in_cert(digest::<Sha1>(&parts)))
+        || (names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]) && in_cert(digest::<Sha384>(&parts)))
+        || (names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]) && in_cert(digest::<Sha512>(&parts)))
+        // MD5 signatures (before 2009) are not checked: said to cover rather than accused.
+        || !names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02]) && !names(&[0x2b, 0x0e, 0x03, 0x02, 0x1a])
 }
 
 /// NSIS, Inno Setup, InstallShield, WiX burn, 7-Zip and WinRAR self-extractors: legitimate
@@ -450,6 +613,58 @@ pub(crate) mod tests {
             body.extend_from_slice(&sec);
         }
         b.extend_from_slice(&body);
+        b
+    }
+
+    /// [`build`] with a resource section: each entry is a type id and its data.
+    pub fn with_resources(sections: &[(&str, u32, Vec<u8>)], imports: &[(&str, &[&str])], entries: &[(u32, &[u8])]) -> Vec<u8> {
+        // The section's address: one page past the ones before it, as `build` lays them out.
+        let base = 0x1000 + sections.iter().map(|(_, _, d)| (d.len() as u32).div_ceil(0x1000).max(1) * 0x1000).sum::<u32>();
+        let n = entries.len();
+        // Root directory, then per entry: name directory, language directory, data entry.
+        let root = 16 + n * 8;
+        let mut sec = vec![0u8; root + n * (24 + 24 + 16)];
+        sec[14..16].copy_from_slice(&(n as u16).to_le_bytes());
+        for (i, (kind, data)) in entries.iter().enumerate() {
+            let at = root + i * 64;
+            let put = |sec: &mut Vec<u8>, o: usize, v: u32| sec[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            put(&mut sec, 16 + i * 8, *kind);
+            put(&mut sec, 20 + i * 8, 0x8000_0000 | at as u32);
+            for (dir, next) in [(at, 0x8000_0000 | (at + 24) as u32), (at + 24, (at + 48) as u32)] {
+                sec[dir + 14] = 1;
+                put(&mut sec, dir + 16, 1);
+                put(&mut sec, dir + 20, next);
+            }
+            let start = sec.len() as u32;
+            put(&mut sec, at + 48, base + start);
+            put(&mut sec, at + 52, data.len() as u32);
+            sec.extend_from_slice(data);
+        }
+        let mut all = sections.to_vec();
+        all.push((".rsrc", 0x4000_0040, sec));
+        let mut b = build(&all, imports, false);
+        let dir = 0x84 + 20 + 96 + 2 * 8;
+        b[dir..dir + 4].copy_from_slice(&base.to_le_bytes());
+        b
+    }
+
+    /// Appends a certificate table holding the file's own SHA-256 digest (not a real signature).
+    pub fn sign(b: &[u8]) -> Vec<u8> {
+        let mut b = b.to_vec();
+        b.resize(b.len().next_multiple_of(8), 0);
+        let opt = 0x84 + 20;
+        let entry = opt + 96 + 4 * 8;
+        let at = b.len();
+        let mut h = Sha256::new();
+        h.update(&b[..opt + 64]);
+        h.update(&b[opt + 68..entry]);
+        h.update(&b[entry + 8..]);
+        let mut cert = vec![0u8; 8];
+        cert.extend([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]);
+        cert.extend_from_slice(&h.finalize());
+        b[entry..entry + 4].copy_from_slice(&(at as u32).to_le_bytes());
+        b[entry + 4..entry + 8].copy_from_slice(&(cert.len() as u32).to_le_bytes());
+        b.extend(cert);
         b
     }
 

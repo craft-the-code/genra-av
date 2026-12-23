@@ -83,8 +83,14 @@ def shape(facts: dict | None) -> str:
             bits.append(p["packer"])
         elif p.get("packed_ratio", 0) >= 0.5:
             bits.append("packed")
+        elif p.get("random_ratio", 0) >= 0.5:
+            bits.append("random" + (" (known formats)" if p.get("compressed_formats") else ""))
+        if p.get("autoit"):
+            bits.append("AutoIt")
+        if p.get("embedded_program"):
+            bits.append("carries a program")
         if p.get("signed"):
-            bits.append("signed")
+            bits.append("signature altered" if p.get("signature_altered") else "signed")
         if p.get("overlay", 0) > 0 and not p.get("installer"):
             bits.append("overlay")
         return "pe " + ", ".join(bits)

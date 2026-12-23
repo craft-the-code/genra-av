@@ -8,7 +8,7 @@ nightly toolchain). The directory is outside the main workspace so stable builds
 |---|---|
 | `scan` | The whole engine on one file, as the app reads it; the first byte picks the file name, so the checks that read the extension run too. Also `genra-av facts`. |
 | `office` | OLE2 and OOXML: VBA extraction (MS-OVBA, nested packages, remote templates, XLM) and the cleaner that rewrites the file. |
-| `pe` | The Windows program reader: headers, sections, imports, resources, overlay. |
+| `pe` | The Windows program reader: headers, sections, imports, resources, signature digest, overlay; and the checks on programs. |
 | `ovba` | MS-OVBA decompression and the `dir` stream's module records. |
 | `lnk` | Windows shortcuts. |
 | `iso` | Disk images: the ISO 9660 / Joliet directory walk and each entry's range. |

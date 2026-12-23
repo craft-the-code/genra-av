@@ -391,7 +391,7 @@ dependencies = [
  "object",
  "regex-automata",
  "regex-syntax",
- "sha1",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tlsh2",
 ]
@@ -1583,6 +1583,7 @@ dependencies = [
  "quick-xml 0.43.0",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "uuid",
  "windows-sys 0.61.2",
@@ -3827,6 +3828,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]

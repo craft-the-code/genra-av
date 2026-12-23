@@ -6,6 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 ## [Unreleased]
 
 ### Added
+- Windows programs judged by their shape (detection stream). Suspicious, whoever made them: a
+  signature that belongs to another file or a program changed after signing, and a program padded
+  with tens of megabytes of nothing. Suspicious when unsigned: a program that claims a publisher who
+  always signs (Google, Adobe, Zoom, VNG...), one named like paperwork, code scrambled with
+  ConfuserEx, a protector (VMProtect, Themida...) with no maker named, a small wrapper around another
+  program, code injection with no maker named, and a file that is mostly encrypted data nothing
+  explains. UPX, Go, PyInstaller, AutoIt and installers are left alone.
 - Documents that run code without macros (detection stream, #48): an RTF reader for embedded
   objects (`.rtf`, and `.doc` files that are really RTF), the RTF and OLE parts of `.docx`/`.xlsx`
   files, and the objects in Office 97-2003 files. Suspicious: an Equation Editor object that holds

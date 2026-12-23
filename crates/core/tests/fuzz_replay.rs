@@ -20,6 +20,7 @@ fn run(target: &str, data: &[u8]) {
         }
         "pe" => {
             let _ = genra_av_core::pe::parse(data);
+            let _ = genra_av_core::programs::findings("Hoa don.exe", data);
         }
         "ovba" => {
             if let Ok(dir) = genra_av_core::ovba::decompress(data) {

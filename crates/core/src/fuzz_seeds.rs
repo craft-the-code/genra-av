@@ -51,6 +51,8 @@ fn write_fuzz_seeds() {
     put("ovba", "dir-container", &[0x01, 0x0f, 0xb0, 0x00, 0x41, 0x74, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74, 0x00, 0x65]);
     put("lnk", "hidden-cmd.lnk", &lnk);
     put("pe", "packed-injector.exe", &program);
+    put("pe", "stub-with-program.dll", &pe::tests::with_resources(&[(".text", 0x6000_0020, vec![0x90; 512])], &[("KERNEL32.dll", &["WinExec"])], &[(10, &program), (16, b"CompanyName")]));
+    put("pe", "signed.exe", &pe::tests::sign(&program));
     let equation = rtf::tests::equation_object();
     put("rtf", "equation.rtf", &rtf::tests::rtf_with("Equation.3", &equation, ""));
     put("rtf", "equation.bin", &equation);

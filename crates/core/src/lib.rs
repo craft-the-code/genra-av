@@ -12,6 +12,7 @@ pub mod ovba;
 pub mod paths;
 pub mod pdf;
 pub mod pe;
+pub mod programs;
 pub mod quarantine;
 pub mod rar;
 pub mod reputation;
@@ -72,7 +73,7 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 5;
+pub const ENGINE: u32 = 6;
 
 /// Most entries looked at inside one plain zip, and how deep archives inside archives are opened.
 const ZIP_ENTRIES: usize = 2_000;
@@ -110,6 +111,7 @@ fn scan_named_at(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opti
         extra.extend(rtf::ole_findings(bytes));
     }
     extra.extend(pdf::findings(bytes));
+    extra.extend(programs::findings(name, bytes));
     if report.kind == extract::Kind::Zip {
         if extract::is_office_package(bytes) {
             extra.extend(office_object_findings(bytes));

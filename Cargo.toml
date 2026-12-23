@@ -12,6 +12,11 @@ license = "Apache-2.0"
 repository = "https://github.com/craft-the-code/genra-av"
 publish = false
 
+# The parser tests decode megabytes of crafted input: light optimisation makes them several times
+# faster. Overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 strip = true
