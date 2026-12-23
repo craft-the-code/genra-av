@@ -46,6 +46,15 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   encoded PowerShell commands or fetching code with certutil or mshta. Everyday admin forms of the
   same commands (a hidden scheduled script, an exclusion for one program's folder, asking for
   administrator rights through mshta) are left alone.
+- More script and shortcut shapes, from the recorded facts of what 22/12 missed. Suspicious: a script
+  that is nearly all encoded data or has a program pasted behind it, VBScript spelled out in
+  character codes, one line of tens of thousands of characters, a script that writes a file it
+  carries and starts it, a script that starts PowerShell with fetched or hidden code, a batch file
+  spelled letter by letter, instructions read from a blockchain contract, and shortcuts that start
+  the command processor through another program, open a library from another computer, or name their
+  target only in the environment block.
+- PDF: a document of one to three pages that links straight to a program, or to a bare IP address.
+- Macros that reach Windows through management objects or direct calls, not only through `Shell`.
 - Hash feeds (ADR 0004, 1b): URLhaus payloads with a named family and ThreatFox SHA-256 IOCs at
   confidence 75 or more join the untrusted ("Đáng ngờ") hash list on each rule-pack run
   (`scripts/abusech_feeds.py`, optional per feed). The trusted list is still graded from MalwareBazaar only.
@@ -57,6 +66,9 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
 ### Fixed
+- False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to
+  talk to Windows Script Host), modules named like `iterator.zip.js`, scripts that install software
+  from its maker's own site, and Java archives called "macros that cannot be read".
 - A mounted macOS disk image (a `.dmg`, often an installer) no longer counts as a USB drive for the
   folder guard and the quick scan: `diskutil` reports it as external and removable, `Protocol: Disk Image` now rules it out.
 - Uninstalling removes what Genra wrote for the user: the MSI now removes the Explorer entry

@@ -68,12 +68,16 @@ impl Report {
 /// Macro entry points that run without the user asking (Office runs them on open/close).
 const AUTO_EXEC: &[&str] = &[
     "auto_open", "auto_close", "autoopen", "autoclose", "autoexec", "workbook_open",
-    "workbook_beforeclose", "document_open", "document_close", "presentation_open",
+    "workbook_beforeclose", "document_open", "document_close", "presentation_open", "workbook_activate",
+    "document_new", "inkpicture1_painted", "_onconnecting", "_layout(",
 ];
 /// Calls that reach outside the document: other programs, the network, other files.
 const REACHES_OUT: &[&str] = &[
     "shell", "createobject", "urldownloadtofile", "powershell", "wscript", "mshta", "regsvr32",
     "savecopyas", "startuppath", "xlstart", "onsheetactivate", "vbproject", "codemodule", "kill ",
+    // Windows called directly, or through management objects: no "Shell" in sight.
+    "winmgmts", "win32_process", "xmlhttp", "savetofile", "virtualalloc", "rtlmovememory", "createthread", "enumwindows",
+    "callbyname",
 ];
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every

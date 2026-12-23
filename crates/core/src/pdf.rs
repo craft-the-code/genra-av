@@ -41,6 +41,9 @@ pub struct Keys {
     pub escaped_names: u32,
     /// Distinct program names in /F and /UF strings: launched or attached (.exe, .js, .hta, ...).
     pub program_targets: u32,
+    /// Web links whose address is a program, or names a computer by number instead of a site.
+    pub program_links: u32,
+    pub ip_links: u32,
 }
 
 pub fn is_pdf(b: &[u8]) -> bool {
@@ -168,6 +171,27 @@ fn program_targets(b: &[u8]) -> u32 {
     found.len() as u32
 }
 
+/// Web addresses in `/URI (...)` strings: how many go straight to a program, how many to a bare IP
+/// address. A visible link to a download page is neither.
+fn links(b: &[u8], k: &mut Keys) {
+    for at in memchr::memmem::find_iter(b, b"/URI").take(4096) {
+        let Some(s) = b[at + 4..b.len().min(at + 2052)].trim_ascii_start().strip_prefix(b"(") else { continue };
+        let end = s.iter().position(|&c| c == b')').unwrap_or(s.len());
+        let url = String::from_utf8_lossy(&s[..end]).to_ascii_lowercase();
+        let Some(rest) = url.trim().strip_prefix("http://").or_else(|| url.trim().strip_prefix("https://")) else { continue };
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.split(':').next().unwrap_or(host);
+        let path = path.split(['?', '#']).next().unwrap_or(path);
+        if PROGRAM_EXT.iter().any(|e| path.ends_with(e)) {
+            k.program_links += 1;
+        }
+        let local = ["10.", "192.168.", "127.", "172."].iter().any(|p| host.starts_with(p));
+        if !local && host.split('.').count() == 4 && host.split('.').all(|p| p.parse::<u8>().is_ok()) {
+            k.ip_links += 1;
+        }
+    }
+}
+
 /// Inflated bodies of `/Type /ObjStm` streams (Flate only), within the budget.
 fn object_streams(b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -213,9 +237,11 @@ pub fn keys(b: &[u8]) -> Keys {
     k.objects = memchr::memmem::find_iter(b, b" obj").count().min(u32::MAX as usize) as u32;
     count_names(b, &mut k);
     k.program_targets = program_targets(b);
+    links(b, &mut k);
     for s in object_streams(b) {
         count_names(&s, &mut k);
         k.program_targets += program_targets(&s);
+        links(&s, &mut k);
     }
     k
 }
@@ -256,6 +282,15 @@ pub fn findings(b: &[u8]) -> Vec<Finding> {
             "The PDF runs JavaScript as it opens, with no form that would need it: a sign of a malicious document.",
         ));
     }
+    // A page or two that exist to be clicked: the "invoice" or "secure document" with one button.
+    // Manuals link to installers too, among many pages and many other links.
+    if k.program_links + k.ip_links > 0 && (1..=3).contains(&k.pages) && k.uri <= 12 {
+        out.push(finding(
+            "builtin.pdf_program_link",
+            "Tệp PDF ngắn có nút hoặc đường dẫn tải thẳng một chương trình (hoặc trỏ tới một máy lạ không có tên miền): đừng bấm vào.",
+            "A short PDF has a button or link that downloads a program directly (or points at a computer with no site name): do not click it.",
+        ));
+    }
     if k.embedded_file > 0 && k.program_targets > 0 {
         out.push(finding(
             "builtin.pdf_embedded_program",
@@ -282,6 +317,24 @@ pub(crate) mod tests {
         let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         e.write_all(b).unwrap();
         e.finish().unwrap()
+    }
+
+    #[test]
+    fn short_documents_that_link_to_a_program() {
+        let doc = |pages: usize, url: &str| {
+            let mut d = b"%PDF-1.7\n".to_vec();
+            d.extend(b"1 0 obj <</Type /Page>> endobj\n".repeat(pages));
+            d.extend(format!("9 0 obj <</Type/Annot/A <</S /URI /URI ({url})>>>> endobj").as_bytes());
+            findings(&d).into_iter().map(|f| f.rule).collect::<Vec<_>>()
+        };
+        for bad in ["https://files.example/Adobe_Update.msi", "http://203.0.113.9/view", "https://a.example/x.exe?id=1"] {
+            assert_eq!(doc(1, bad), ["builtin.pdf_program_link"], "{bad}");
+        }
+        for ok in ["https://example.com/download", "http://192.168.1.10/bao-cao", "https://example.com/a.js.html", "mailto:a@example.com"] {
+            assert!(doc(1, ok).is_empty(), "{ok}");
+        }
+        // A manual.
+        assert!(doc(40, "https://files.example/setup.exe").is_empty());
     }
 
     #[test]

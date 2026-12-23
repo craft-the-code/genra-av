@@ -22,6 +22,8 @@ const SCRIPT_TOKENS: &[&str] = &[
     "eval(",
     "execute(",
     "executeglobal",
+    "eth_call",
+    ":~",
     "fromcharcode",
     "string.fromcharcode",
     "chrw(",
@@ -113,11 +115,41 @@ pub struct Facts {
     pub ole: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf: Option<pdf::Keys>,
+    /// VBA: size, and which telling words appear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vba: Option<VbaFacts>,
     /// Disk image entries: path, size, hidden.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub iso: Vec<(String, u64, bool)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lnk: Option<LnkFacts>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VbaFacts {
+    pub modules: usize,
+    pub bytes: usize,
+    pub unreadable: bool,
+    pub auto_exec: Vec<&'static str>,
+    pub reaches_out: Vec<&'static str>,
+    pub tokens: Vec<&'static str>,
+}
+
+fn vba_facts(b: &[u8]) -> Option<VbaFacts> {
+    let f = extract::facts(b);
+    if f.vba.is_empty() && !f.vba_unreadable {
+        return None;
+    }
+    let all = f.vba.iter().map(|m| m.source.to_ascii_lowercase()).collect::<Vec<_>>().join("\n");
+    let seen = |words: &[&'static str]| words.iter().copied().filter(|w| all.contains(w)).collect();
+    Some(VbaFacts {
+        modules: f.vba.len(),
+        bytes: all.len(),
+        unreadable: f.vba_unreadable,
+        auto_exec: seen(crate::AUTO_EXEC),
+        reaches_out: seen(crate::REACHES_OUT),
+        tokens: text_facts(all.as_bytes()).tokens,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -254,6 +286,7 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         msi,
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
         pdf: (m == "pdf").then(|| pdf::keys(b)),
+        vba: if m == "ole" || m == "zip" { vba_facts(b) } else { None },
         iso: if m == "iso" { iso::list(b).into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
         lnk: if m == "lnk" {
             heur::parse_lnk(b).map(|l| LnkFacts {

@@ -99,6 +99,10 @@ def shape(facts: dict | None) -> str:
         inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in entries})
         locked = any(e.get("encrypted") for e in entries)
         return f"{m} of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
+    if facts.get("vba"):
+        v = facts["vba"]
+        words = (v.get("auto_exec", [])[:2] + v.get("reaches_out", [])[:3]) or ["no telling words"]
+        return f"{m} with VBA" + (" (unreadable)" if v.get("unreadable") else "") + ": " + ", ".join(words)
     if facts.get("msi"):
         i = facts["msi"]
         told = (facts.get("text") or {}).get("tokens", [])[:4]
