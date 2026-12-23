@@ -170,7 +170,9 @@ fn blocked_notification(lang: &str, name: &str, place: &str) -> (String, String)
 /// the signed-program rail. Office documents are left in place, since "Dọn sạch giúp tôi"
 /// cleans them and keeps the data; the user is told instead.
 fn should_block(hit: &ScanResult) -> bool {
-    hit.report.should_quarantine() && !genra_av_machine::repair::is_office_document(Path::new(&hit.path))
+    hit.report.should_quarantine()
+        && !genra_av_machine::repair::is_office_document(Path::new(&hit.path))
+        && !crate::trusted::was_taken_back(Path::new(&hit.path), &hit.report.sha256)
 }
 
 /// What the window hears when the guard moved a file aside.

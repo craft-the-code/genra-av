@@ -279,7 +279,7 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         archive: match m {
             "7z" => sevenz::list(b, 50).entries.into_iter().map(|e| ZipName { name: base(&e.name), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect(),
             "cab" => cabinet::list(b).files.into_iter().take(50).map(|f| ZipName { name: base(&f.name), size: f.size as u64, encrypted: false, hidden: f.hidden }).collect(),
-            "tar" => tar::list(b).into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size as u64, encrypted: false, hidden: false }).collect(),
+            "tar" => tar::list(b).0.into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size as u64, encrypted: false, hidden: false }).collect(),
             _ => Vec::new(),
         },
         text: commands.map(|c| text_facts(c.as_bytes())).or_else(|| (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)]))),

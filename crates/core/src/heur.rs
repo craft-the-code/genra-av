@@ -365,7 +365,7 @@ fn broad_defender_exclusion(line: &str) -> bool {
 /// the firewall and open a web page at the end; none of that counts. Code that is encoded on the
 /// line, or fetched from the web and run, does.
 pub(crate) fn installer_command(line: &str) -> Vec<Finding> {
-    let l = line.to_ascii_lowercase();
+    let l = clip(line, 64 * 1024).to_ascii_lowercase();
     let encoded = l.contains("powershell") && {
         let words: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
         encoded_command(&words)
@@ -406,15 +406,18 @@ fn hidden_powershell(line: &str) -> bool {
 /// (IEX / eval of the response), fetches from a bare IP address, fetches a program file directly,
 /// or drops into a temp or public folder and starts it there, or hides its window.
 fn strong_download_sign(text: &str) -> bool {
+    // An address longer than this is none, and looking for its end from every "http" of a crafted
+    // file would be quadratic.
+    let from = |i: usize| clip(&text[i..], 2048);
     let runs_fetched = (text.contains("downloadstring") || text.contains("responsetext") || text.contains("invoke-restmethod") || text.contains("irm "))
         && ["iex", "invoke-expression", "eval(", "execute(", "executeglobal"].iter().any(|k| text.contains(k));
     let bare_ip = text.match_indices("http").any(|(i, _)| {
-        let rest = &text[i..];
+        let rest = from(i);
         let host = rest.split("://").nth(1).unwrap_or("").split(['/', ':', '"', '\'', ' ', ')']).next().unwrap_or("");
         host.split('.').count() == 4 && host.split('.').all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
     });
     let program_url = text.match_indices("http").any(|(i, _)| {
-        let url = text[i..].split(['"', '\'', ' ', ')', '\n', '\r', '<']).next().unwrap_or("");
+        let url = from(i).split(['"', '\'', ' ', ')', '\n', '\r', '<']).next().unwrap_or("");
         ["exe", "scr", "dll", "hta", "vbs", "js", "ps1", "bat", "cmd", "msi", "jar"].iter().any(|e| url.ends_with(&format!(".{e}")))
     });
     let drops = ["%temp%", "$env:temp", "%appdata%", "$env:appdata", "\\users\\public", "%public%", "getspecialfolder(2)", "c:\\programdata"].iter().any(|k| text.contains(k));
@@ -453,6 +456,10 @@ fn decode_text(b: &[u8]) -> String {
         return utf16(rest, false);
     }
     b.iter().map(|&c| c as char).collect()
+}
+
+fn clip(s: &str, max: usize) -> &str {
+    &s[..s.floor_char_boundary(max)]
 }
 
 /// Internet shortcuts (.url) that open a program from a network share or another computer.
@@ -600,7 +607,12 @@ pub fn lnk_findings(bytes: &[u8]) -> Vec<Finding> {
         return Vec::new();
     }
     // A library or script opened straight from another computer.
-    let share = args.contains("\\\\") && !args.contains("\\\\?\\") && [".dll", ".cpl", ".js", ".vbs", ".hta", ".exe", ".bat", ".cmd", ".ps1"].iter().any(|e| args.contains(e));
+    // Offices do start programs from their own server, so those count only from a bare IP address.
+    let share = args.split([' ', '"', '\'', ',']).filter_map(|w| w.strip_prefix("\\\\")).any(|w| {
+        let ends = |list: &[&str]| list.iter().any(|e| w.ends_with(e));
+        let ip = w.split(['\\', '@']).next().is_some_and(|h| h.split('.').count() == 4 && h.split('.').all(|p| p.parse::<u8>().is_ok()));
+        ends(&[".dll", ".cpl", ".js", ".vbs", ".hta"]) || (ip && ends(&[".exe", ".bat", ".cmd", ".ps1"]))
+    });
     let sneaky = through
         || share
         || has_web_address(&args)
@@ -734,6 +746,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_wall_of_http_costs_little() {
+        let t = std::time::Instant::now();
+        script_findings("a.ps1", format!("iex curl http://{}", "http".repeat(200_000)).as_bytes());
+        installer_command(&format!("curl http://{}", "http".repeat(4_000_000)));
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn bundled_web_code_is_not_a_dropper() {
         let bundle = format!("!function(){{var a=atob('{}');eval(a)}}();", "QUJD".repeat(300));
         assert!(script_findings("bundle.js", bundle.as_bytes()).is_empty());
@@ -747,6 +767,10 @@ pub(crate) mod tests {
         // Another program asked to start cmd, and a library on a share.
         assert_eq!(found(&lnk(0x28, "..\\Windows\\System32\\pcalua.exe", "-a cmd.exe /c a.bat")), ["builtin.lnk_runs_script"]);
         assert_eq!(found(&lnk(0x28, "..\\Windows\\System32\\rundll32.exe", "\\\\203.0.113.9\\a\\b.dll,Start")), ["builtin.lnk_runs_script"]);
+        for ok in ["printui.dll,PrintUIEntry /in /n \"\\\\server\\HP LaserJet\"", "/c start \\\\server\\ketoan\\app.exe"] {
+            let host = if ok.starts_with("printui") { "rundll32.exe" } else { "cmd.exe" };
+            assert!(found(&lnk(0x28, &format!("..\\Windows\\System32\\{host}"), ok)).is_empty(), "{ok}");
+        }
         assert!(found(&lnk(0x28, "..\\Office\\EXCEL.EXE", "\\\\server\\ke toan\\2026.xlsx")).is_empty());
         // The target only in the environment block.
         let mut b = lnk(0x28, "", "-w hidden -c \"iex x\"");

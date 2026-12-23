@@ -15,6 +15,10 @@ pub struct Trusted {
     pub sha256: String,
     pub name: String,
     pub at: i64,
+    /// Genra was sure it is malware when the user trusted it. Without this, a file later found to be
+    /// malware is reported again.
+    #[serde(default)]
+    pub sure: bool,
 }
 
 /// More than anyone adds by hand; the oldest go first.
@@ -53,11 +57,11 @@ pub fn list() -> Vec<Trusted> {
     STORE.read().map(|s| s.list.clone()).unwrap_or_default()
 }
 
-pub fn add(sha256: &str, name: &str) -> anyhow::Result<()> {
+pub fn add(sha256: &str, name: &str, sure: bool) -> anyhow::Result<()> {
     anyhow::ensure!(valid(sha256), "not a SHA-256");
     let mut s = STORE.write().map_err(|_| anyhow::anyhow!("the list is locked"))?;
     s.list.retain(|t| !t.sha256.eq_ignore_ascii_case(sha256));
-    s.list.insert(0, Trusted { sha256: sha256.to_ascii_lowercase(), name: name.chars().take(200).collect(), at: crate::util::now() });
+    s.list.insert(0, Trusted { sha256: sha256.to_ascii_lowercase(), name: name.chars().take(200).collect(), at: crate::util::now(), sure });
     s.list.truncate(MAX);
     save(&s)
 }
@@ -70,22 +74,28 @@ pub fn remove(sha256: &str) -> anyhow::Result<()> {
 
 /// Files taken back from quarantine since the app started. Trusting a file Genra is sure about takes
 /// that deliberate step first: a press on the threat screen must not wave malware through.
-static TAKEN_BACK: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+static TAKEN_BACK: RwLock<Vec<(PathBuf, String)>> = RwLock::new(Vec::new());
 
-pub fn taken_back(path: &Path) {
+pub fn taken_back(path: &Path, sha256: &str) {
     if let Ok(mut t) = TAKEN_BACK.write() {
-        t.push(path.to_path_buf());
+        t.push((path.to_path_buf(), sha256.to_ascii_lowercase()));
     }
+}
+
+/// This exact file, at this place, was just taken back: the guard reports it instead of moving it
+/// away again before the user can say anything.
+pub fn was_taken_back(path: &Path, sha256: &str) -> bool {
+    TAKEN_BACK.read().is_ok_and(|t| t.iter().any(|(p, h)| p == path && h.eq_ignore_ascii_case(sha256)))
 }
 
 /// Whether the user may trust the file at `path`, given what the scan says about it.
 pub fn may_trust(path: &Path, report: &Report) -> bool {
-    !report.should_quarantine() || TAKEN_BACK.read().is_ok_and(|t| t.iter().any(|p| p == path))
+    !report.should_quarantine() || was_taken_back(path, &report.sha256)
 }
 
 /// Drops the findings of a file the user trusts.
 pub fn apply(report: &mut Report) {
-    let known = STORE.read().is_ok_and(|s| s.list.iter().any(|t| t.sha256.eq_ignore_ascii_case(&report.sha256)));
+    let known = STORE.read().is_ok_and(|s| s.list.iter().any(|t| t.sha256.eq_ignore_ascii_case(&report.sha256) && (t.sure || !report.should_quarantine())));
     if known {
         report.findings.clear();
         report.verdict = None;
@@ -109,8 +119,8 @@ mod tests {
         };
         let first = scan(&script(""));
         assert!(first.verdict.is_some());
-        add(&first.sha256, "cai-dat.ps1").unwrap();
-        add(&first.sha256.to_uppercase(), "cai-dat.ps1").unwrap();
+        add(&first.sha256, "cai-dat.ps1", false).unwrap();
+        add(&first.sha256.to_uppercase(), "cai-dat.ps1", false).unwrap();
         let r = scan(&script(""));
         assert!(r.verdict.is_none() && r.findings.is_empty() && r.allowed);
         // One more character is another file.
@@ -120,7 +130,7 @@ mod tests {
         assert_eq!(list().len(), 1);
         remove(&first.sha256).unwrap();
         assert!(scan(&script("")).verdict.is_some());
-        assert!(add("../x", "a").is_err());
+        assert!(add("../x", "a", false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -137,7 +147,10 @@ mod tests {
         });
         let path = Path::new("/genra-test/taken-back.exe");
         assert!(!may_trust(path, &r));
-        taken_back(path);
+        taken_back(path, &r.sha256);
         assert!(may_trust(path, &r) && !may_trust(Path::new("/genra-test/other.exe"), &r));
+        // Another file saved under the same name later.
+        r.sha256 = "0".repeat(64);
+        assert!(!may_trust(path, &r));
     }
 }

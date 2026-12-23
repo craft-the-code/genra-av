@@ -381,7 +381,7 @@ pub fn parse(b: &[u8]) -> Option<Pe> {
 
     pe.has_exports = dir(0).0 != 0;
     let (sec_off, sec_size) = dir(4);
-    pe.signed = sec_off != 0 && sec_size >= 8 && (sec_off as u64 + sec_size as u64) <= b.len() as u64;
+    pe.signed = sec_off != 0 && sec_size >= 8 && b.get(sec_off as usize..(sec_off as usize).saturating_add(sec_size as usize)).is_some_and(is_signature);
     pe.dotnet = dir(14).0 != 0;
 
     // Imports.
@@ -517,6 +517,18 @@ fn version_text(version: &[u8], key: &str) -> Option<String> {
     // The value starts on the next 4-byte boundary, so up to two zero characters come first.
     let value: Vec<u16> = version[at..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).skip_while(|&c| c == 0).take_while(|&c| c != 0).take(80).collect();
     Some(String::from_utf16_lossy(&value).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The table starts with an Authenticode entry: a PKCS #7 "signed data" message with a digest this
+/// reader knows. Anything else (a few zero bytes) is no signature, and the program counts as unsigned.
+/// Whether the signer is real is not settled here: that takes the system's root certificates.
+fn is_signature(cert: &[u8]) -> bool {
+    const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    const DIGESTS: &[&[u8]] = &[&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02], &[0x2b, 0x0e, 0x03, 0x02, 0x1a], &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x05]];
+    u16_at(cert, 6) == Some(2)
+        && cert.get(8) == Some(&0x30)
+        && cert.get(..64).is_some_and(|h| memchr::memmem::find(h, SIGNED_DATA).is_some())
+        && DIGESTS.iter().any(|d| memchr::memmem::find(cert, d).is_some())
 }
 
 /// Whether the certificate table holds this file's own Authenticode digest: the hash of everything
@@ -710,9 +722,10 @@ pub(crate) mod tests {
         h.update(&b[..opt + 64]);
         h.update(&b[opt + 68..entry]);
         h.update(&b[entry + 8..]);
-        let mut cert = vec![0u8; 8];
+        let mut cert = vec![0, 0, 0, 0, 0, 2, 2, 0, 0x30, 0x82, 0, 0, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
         cert.extend([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]);
         cert.extend_from_slice(&h.finalize());
+        cert.resize(cert.len().next_multiple_of(8), 0);
         b[entry..entry + 4].copy_from_slice(&(at as u32).to_le_bytes());
         b[entry + 4..entry + 8].copy_from_slice(&(cert.len() as u32).to_le_bytes());
         b.extend(cert);

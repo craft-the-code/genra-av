@@ -56,7 +56,7 @@ fn run(target: &str, data: &[u8]) {
             }
         }
         "tar" => {
-            for e in genra_av_core::tar::list(data) {
+            for e in genra_av_core::tar::list(data).0 {
                 let _ = &data[e.offset..e.offset + e.size];
             }
             let _ = genra_av_core::tar::gunzip(data, 1 << 20);

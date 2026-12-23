@@ -443,15 +443,20 @@ async fn undo(app: AppHandle, undo: Undo) -> Result<Vec<String>, repair::Failure
     let a = app.clone();
     let restored = tauri::async_runtime::spawn_blocking(move || match &u {
         Undo::Group { id } => a.state::<AppState>().machine.undo_group(id).map(|(_, back)| back).map_err(|e| failure("undo", e)),
-        Undo::Quarantine { id } => repair::quarantine(&data).and_then(|q| q.restore(id)).map(|p| vec![p]).map_err(|e| failure("restore", format!("{e:#}"))),
+        Undo::Quarantine { id } => repair::quarantine(&data)
+            .and_then(|q| {
+                // Noted before the file is back: the folder guard sees it within seconds.
+                if let Some(i) = q.list()?.into_iter().find(|i| i.id == *id) {
+                    trusted::taken_back(&i.original_path, &i.sha256);
+                }
+                q.restore(id)
+            })
+            .map(|p| vec![p]).map_err(|e| failure("restore", format!("{e:#}"))),
     })
     .await
     .map_err(|e| failure("other", e))??;
     for p in &restored {
         st.allow(p);
-        if matches!(undo, Undo::Quarantine { .. }) {
-            trusted::taken_back(p);
-        }
     }
     if let Ok(mut h) = st.history.lock() {
         let _ = h.mark_undone(&undo);
@@ -1016,7 +1021,7 @@ async fn trust_file(app: AppHandle, path: String) -> Result<(), String> {
         if !trusted::may_trust(&p, &report) {
             return Err("malware".into());
         }
-        trusted::add(&report.sha256, &util::file_name(&p)).map_err(|e| format!("{e:#}"))
+        trusted::add(&report.sha256, &util::file_name(&p), report.should_quarantine()).map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| e.to_string())?

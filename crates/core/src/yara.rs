@@ -34,27 +34,33 @@ pub struct YaraRules {
 }
 
 thread_local! {
-    /// The YARA deadline of the file being scanned, shared by its archive entries.
-    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The YARA time left for the file being scanned, shared by its archive entries. Only time spent
+    /// matching rules counts: unpacking a large archive must not use it up before the last entry.
+    static LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 /// Runs `f` with one YARA time budget of [`TIMEOUT`] for everything it scans on this thread (a
-/// file and every entry of an archive inside it). Nested calls keep the outer deadline.
+/// file and every entry of an archive inside it). Nested calls keep the outer budget.
 pub fn with_budget<T>(f: impl FnOnce() -> T) -> T {
-    if DEADLINE.with(|d| d.get()).is_some() {
+    if LEFT.get().is_some() {
         return f();
     }
     /// Clears the deadline however `f` ends, a panic included: pooled threads are reused, and a
-    /// stale deadline would leave YARA off on that thread for good.
+    /// stale budget would leave YARA off on that thread for good.
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            DEADLINE.with(|d| d.set(None));
+            LEFT.set(None);
         }
     }
-    DEADLINE.with(|d| d.set(Some(Instant::now() + TIMEOUT)));
+    LEFT.set(Some(TIMEOUT));
     let _reset = Reset;
     f()
+}
+
+/// The time ran out: rules were not tried on everything in this file.
+pub fn spent() -> bool {
+    LEFT.get().is_some_and(|l| l.is_zero())
 }
 
 impl std::fmt::Debug for YaraRules {
@@ -119,13 +125,18 @@ impl YaraRules {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Vec::new();
         }
-        let left = DEADLINE.with(|d| d.get()).map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(TIMEOUT).min(TIMEOUT);
+        let left = LEFT.get().unwrap_or(TIMEOUT);
         if left.is_zero() {
             return Vec::new();
         }
         let mut scanner = self.scanner.clone();
         scanner.set_scan_params(scanner.scan_params().clone().timeout_duration(Some(left)));
-        let result = match scanner.scan_mem(bytes) {
+        let started = Instant::now();
+        let scanned = scanner.scan_mem(bytes);
+        if LEFT.get().is_some() {
+            LEFT.set(Some(left.saturating_sub(started.elapsed())));
+        }
+        let result = match scanned {
             Ok(r) => r,
             Err((_, partial)) => partial,
         };
@@ -254,12 +265,12 @@ rule SIGNATURE_BASE_Demo_Confirmed {
     fn the_time_budget_is_shared_by_one_file() {
         let y = YaraRules::compile(RULES).unwrap();
         with_budget(|| {
-            DEADLINE.with(|d| d.set(Some(Instant::now())));
+            LEFT.set(Some(Duration::ZERO));
             assert!(y.findings(b"xx genra-demo-stealer-marker yy").is_empty(), "no time left: no YARA");
         });
-        assert!(DEADLINE.with(|d| d.get()).is_none());
+        assert!(LEFT.get().is_none());
         let _ = std::panic::catch_unwind(|| with_budget(|| panic!("a parser bug")));
-        assert!(DEADLINE.with(|d| d.get()).is_none(), "a panic does not leave a stale deadline");
+        assert!(LEFT.get().is_none(), "a panic does not leave a stale budget");
         assert_eq!(y.findings(b"xx genra-demo-stealer-marker yy").len(), 1);
     }
 

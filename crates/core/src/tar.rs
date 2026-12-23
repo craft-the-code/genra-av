@@ -34,7 +34,7 @@ pub fn gunzip(b: &[u8], cap: usize) -> Option<Vec<u8>> {
 
 /// The header checksum is right, so this is a tar whatever it is called.
 pub fn is_tar(b: &[u8]) -> bool {
-    b.get(..BLOCK).is_some_and(|h| h[0] != 0 && octal(&h[148..156]) == Some(h.iter().enumerate().map(|(i, &c)| if (148..156).contains(&i) { 32 } else { u64::from(c) }).sum()))
+    b.get(..BLOCK).is_some_and(|h| octal(&h[148..156]) == Some(h.iter().enumerate().map(|(i, &c)| if (148..156).contains(&i) { 32 } else { u64::from(c) }).sum()))
 }
 
 fn octal(b: &[u8]) -> Option<u64> {
@@ -42,22 +42,41 @@ fn octal(b: &[u8]) -> Option<u64> {
     u64::from_str_radix(s, 8).ok()
 }
 
+/// A size field: octal, or a plain big-endian number when its top bit is set.
+fn size(b: &[u8]) -> Option<usize> {
+    if b[0] & 0x80 == 0 {
+        return octal(b).and_then(|s| usize::try_from(s).ok());
+    }
+    b[1..].iter().try_fold(usize::from(b[0] & 0x7f), |v, &c| v.checked_mul(256)?.checked_add(usize::from(c)))
+}
+
+/// One value of a pax header ("31 path=Hoa don.js\n").
+fn pax(b: &[u8], key: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(&b[..b.len().min(64 * 1024)]);
+    text.split('\n').filter_map(|l| l.split_once(' ')?.1.split_once('=')).rfind(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+}
+
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(b)).into_owned()
 }
 
-pub fn list(b: &[u8]) -> Vec<Entry> {
+/// The files, and whether the listing reached the end of the archive.
+pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
     let mut out = Vec::new();
     let mut o = 0usize;
     // GNU long names come as an entry of their own before the file they belong to.
-    let mut long: Option<String> = None;
+    let (mut long, mut long_size): (Option<String>, Option<usize>) = (None, None);
     while out.len() < MAX_ENTRIES && b.get(o..).is_some_and(is_tar) {
         let h = &b[o..o + BLOCK];
-        let Some(size) = octal(&h[124..136]).and_then(|s| usize::try_from(s).ok()) else { break };
+        let Some(size) = size(&h[124..136]).map(|s| if matches!(h[156], b'L' | b'x' | b'g') { s } else { long_size.take().unwrap_or(s) }) else { break };
         let at = o + BLOCK;
         let Some(end) = at.checked_add(size).filter(|&e| e <= b.len()) else { break };
         match h[156] {
             b'L' => long = Some(text(&b[at..end])),
+            b'x' => {
+                long = pax(&b[at..end], "path").or(long);
+                long_size = pax(&b[at..end], "size").and_then(|s| s.parse().ok());
+            }
             0 | b'0' | b'7' => {
                 let short = if &h[257..262] == b"ustar" && h[345] != 0 { format!("{}/{}", text(&h[345..500]), text(&h[..100])) } else { text(&h[..100]) };
                 out.push(Entry { name: long.take().unwrap_or(short), offset: at, size });
@@ -66,7 +85,9 @@ pub fn list(b: &[u8]) -> Vec<Entry> {
         }
         o = end.next_multiple_of(BLOCK);
     }
-    out
+    // Two zero blocks end an archive.
+    let complete = out.len() < MAX_ENTRIES && b.get(o..).is_none_or(|r| r.iter().take(BLOCK).all(|&c| c == 0));
+    (out, complete)
 }
 
 #[cfg(test)]
@@ -102,11 +123,12 @@ pub(crate) mod tests {
     #[test]
     fn lists_files_and_survives_damage() {
         let t = build(&[("a/b.txt", b"hello"), ("c.js", &[b'x'; 600])]);
-        let l = list(&t);
+        let (l, complete) = list(&t);
+        assert!(complete && !list(&t[..514]).1);
         assert_eq!(l.len(), 2);
         assert_eq!((l[0].name.as_str(), &t[l[0].offset..l[0].offset + l[0].size]), ("a/b.txt", &b"hello"[..]));
         assert_eq!(l[1].size, 600);
-        assert!(!is_tar(b"PK\x03\x04") && list(&[0; 2048]).is_empty());
+        assert!(!is_tar(b"PK\x03\x04") && list(&[0; 2048]).0.is_empty());
         for cut in 0..t.len() {
             list(&t[..cut]);
         }

@@ -154,52 +154,23 @@ impl Method {
     }
 }
 
+/// Most times one folder is decoded again for files that claim bytes already handed out.
+const PASSES: usize = 4;
+
 /// Calls `each` once per file, in no particular order, with its bytes when they can be read: at most
 /// `cap` for one file and `budget` for all of them. `each` returns false to stop.
 pub fn read(b: &[u8], l: &Listing, cap: usize, mut budget: usize, mut each: impl FnMut(usize, Option<&[u8]>) -> bool) {
     for (f, folder) in l.folders.iter().enumerate() {
         let mut files: Vec<usize> = (0..l.files.len()).filter(|&i| l.files[i].folder == f).collect();
         files.sort_by_key(|&i| l.files[i].offset);
-        let mut method = Method::new(folder.method);
-        let mut at = folder.first_block;
-        let mut left = folder.blocks;
-        // Uncompressed data from `start` on; what is before belongs to files already handed over.
-        let (mut buf, mut start): (Vec<u8>, usize) = (Vec::new(), 0);
-        for i in files {
-            let file = &l.files[i];
-            let end = file.offset.saturating_add(file.size);
-            // Files of a real cabinet follow one another. A crafted one can claim the same bytes
-            // many times: those are listed only.
-            let readable = file.offset >= start && file.size <= cap;
-            while readable && method.is_some() && start + buf.len() < end && left > 0 && budget > 0 {
-                let block = (|| {
-                    let (packed, size) = (u16_at(b, at + 4)?, u16_at(b, at + 6)?);
-                    let data = b.get(at + 8 + l.reserve..)?.get(..packed)?;
-                    method.as_mut().filter(|_| size <= BLOCK)?.block(data, size, &mut buf)?;
-                    Some((8 + l.reserve + packed, size))
-                })();
-                let Some((step, size)) = block else {
-                    method = None;
-                    break;
-                };
-                at += step;
-                left -= 1;
-                budget = budget.saturating_sub(size.max(1));
-                crate::extract::shared_charge(size as u64);
-                // Drop what lies before this file.
-                let skip = file.offset.saturating_sub(start).min(buf.len());
-                buf.drain(..skip);
-                start += skip;
+        // Files of a real cabinet follow one another. A crafted one can put a script over the same
+        // bytes as a harmless text file: what one pass could not reach is read in the next.
+        for pass in 1..=PASSES {
+            if files.is_empty() {
+                break;
             }
-            let data = file.offset.checked_sub(start).filter(|_| readable).and_then(|o| buf.get(o..o.checked_add(file.size)?));
-            let done = data.is_some();
-            if !each(i, data) {
-                return;
-            }
-            if done {
-                buf.drain(..end - start);
-                start = end;
-            }
+            let Some(rest) = read_folder(b, l, folder, &files, cap, &mut budget, pass == PASSES, &mut each) else { return };
+            files = rest;
         }
     }
     // Parts of a file continued from another cabinet name folders that are not here.
@@ -208,6 +179,58 @@ pub fn read(b: &[u8], l: &Listing, cap: usize, mut budget: usize, mut each: impl
             return;
         }
     }
+}
+
+/// One pass over a folder. Returns the files it had to leave for another pass (none on the last,
+/// where they are handed over unread), or nothing when `each` said stop.
+#[allow(clippy::too_many_arguments)]
+fn read_folder(b: &[u8], l: &Listing, folder: &Folder, files: &[usize], cap: usize, budget: &mut usize, last: bool, each: &mut impl FnMut(usize, Option<&[u8]>) -> bool) -> Option<Vec<usize>> {
+    let mut method = Method::new(folder.method);
+    let mut at = folder.first_block;
+    let mut left = folder.blocks;
+    let mut again = Vec::new();
+    // Uncompressed data from `start` on; what is before belongs to files already handed over.
+    let (mut buf, mut start): (Vec<u8>, usize) = (Vec::new(), 0);
+    for &i in files {
+        let file = &l.files[i];
+        if file.offset < start && !last {
+            again.push(i);
+            continue;
+        }
+        let end = file.offset.saturating_add(file.size);
+        let readable = file.offset >= start && file.size <= cap;
+        while readable && method.is_some() && start + buf.len() < end && left > 0 && *budget > 0 {
+            let block = (|| {
+                let (packed, size) = (u16_at(b, at + 4)?, u16_at(b, at + 6)?);
+                let data = b.get(at + 8 + l.reserve..)?.get(..packed)?;
+                method.as_mut().filter(|_| size <= BLOCK)?.block(data, size, &mut buf)?;
+                Some((8 + l.reserve + packed, size))
+            })();
+            let Some((step, size)) = block else {
+                method = None;
+                break;
+            };
+            at += step;
+            left -= 1;
+            // A full block's worth whatever its size: each one inflates the 32 KB before it again.
+            *budget = budget.saturating_sub(BLOCK);
+            crate::extract::shared_charge(size.max(BLOCK) as u64);
+            // Drop what lies before this file.
+            let skip = file.offset.saturating_sub(start).min(buf.len());
+            buf.drain(..skip);
+            start += skip;
+        }
+        let data = file.offset.checked_sub(start).filter(|_| readable).and_then(|o| buf.get(o..o.checked_add(file.size)?));
+        let done = data.is_some();
+        if !each(i, data) {
+            return None;
+        }
+        if done {
+            buf.drain(..end - start);
+            start = end;
+        }
+    }
+    Some(again)
 }
 
 #[cfg(test)]
@@ -281,11 +304,11 @@ pub(crate) mod tests {
             b[i] ^= 0xff;
             all(&b);
         }
-        // The second file claims the first one's bytes again: listed, not read twice.
+        // The second file claims the first one's bytes again: read in a second pass, not skipped.
         let mut b = good.clone();
         let second = memchr::memmem::find(&b, b"b.txt").unwrap() - 16;
         b[second + 4..second + 8].copy_from_slice(&0u32.to_le_bytes());
         let got = all(&b);
-        assert_eq!(got.iter().filter(|(_, d)| d.is_some()).count(), 1);
+        assert_eq!(got.iter().filter(|(_, d)| d.is_some()).count(), 2);
     }
 }

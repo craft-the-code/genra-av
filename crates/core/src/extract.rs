@@ -115,6 +115,8 @@ pub struct ZipEntry {
     /// Path with `/` between folders.
     pub name: String,
     pub size: u64,
+    /// Its size inside the archive.
+    pub packed: u64,
     pub encrypted: bool,
     /// The Windows "hidden" attribute.
     pub hidden: bool,
@@ -129,7 +131,28 @@ pub struct ZipReader<'a> {
     budget: Budget,
 }
 
+/// A Java archive: compiled classes, whose names often differ only in case.
+pub fn has_java(b: &[u8]) -> bool {
+    memchr::memmem::find(b, b"META-INF/MANIFEST.MF").is_some() || memchr::memmem::find(b, b".class").is_some()
+}
+
+/// Names in the directory of a zip that cannot be opened, read one record at a time.
+pub fn zip_names_anyway(b: &[u8]) -> Vec<String> {
+    memchr::memmem::find_iter(b, b"PK\x01\x02")
+        .take(MAX_ZIP_ENTRIES)
+        .filter_map(|at| {
+            let n = u16::from_le_bytes(b.get(at + 28..at + 30)?.try_into().ok()?) as usize;
+            Some(String::from_utf8_lossy(b.get(at + 46..at + 46 + n)?).into_owned())
+        })
+        .collect()
+}
+
 impl ZipReader<'_> {
+    /// Files the archive holds, those past the listing's limit included.
+    pub fn total(&self) -> usize {
+        self.zip.len()
+    }
+
     /// Lists the first `max` files.
     pub fn open(bytes: &[u8], max: usize) -> Result<ZipReader<'_>> {
         let mut zip = open_zip(bytes)?;
@@ -142,7 +165,7 @@ impl ZipReader<'_> {
             let name = f.name().map(|n| n.into_owned()).unwrap_or_default().replace('\\', "/");
             // The low byte holds the DOS attributes; tools on other systems leave it (nearly) empty.
             let hidden = f.external_attributes() & 2 != 0;
-            entries.push(ZipEntry { name, size: f.size(), encrypted: f.encrypted(), hidden });
+            entries.push(ZipEntry { name, size: f.size(), packed: f.compressed_size(), encrypted: f.encrypted(), hidden });
             at.push(i);
         }
         Ok(ZipReader { entries, at, zip, budget: Budget::new(ZIP_BUDGET) })
@@ -416,10 +439,12 @@ fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Re
             continue;
         };
         if is_ole {
-            ole_vba(&inner, f, budget, depth + 1);
+            if crate::msi::open(&inner).is_none() {
+                ole_vba(&inner, f, budget, depth + 1);
+            }
         } else if is_zip {
             if zip_vba(&inner, f, budget, depth + 1).is_err() {
-                f.vba_unreadable = true;
+                f.vba_unreadable |= names_office_parts(&inner);
             }
         } else {
             // Says it is a VBA project but is not an OLE2 file: unreadable, not absent.
@@ -593,7 +618,7 @@ fn ole_vba_inner(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize)
         if nested_ole {
             ole_vba(&inner, f, budget, depth + 1);
         } else if zip_vba(&inner, f, budget, depth + 1).is_err() {
-            f.vba_unreadable = true;
+            f.vba_unreadable |= names_office_parts(&inner);
         }
     }
     Ok(())

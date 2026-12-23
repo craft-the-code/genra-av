@@ -21,6 +21,8 @@ const MAX_ENTRIES: usize = 2_000;
 const PACKED_CAP: usize = 64 * 1024 * 1024;
 const STORED_CAP: usize = scanner::MAX_FILE as usize;
 
+/// Archives, and the internet shortcuts that point at one.
+const ARCHIVE_EXT: &[&str] = &["zip", "rar", "7z", "cab", "tar", "gz", "tgz", "url"];
 /// Files that open in a viewer or not at all.
 const INERT_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "svg", "ttf", "otf", "woff", "woff2", "mp3", "wav", "mp4", "mov", "avi", "mkv", "class", "css", "map"];
 /// Extensions that run code: an encrypted archive holding one cannot be checked and is a common trick.
@@ -105,13 +107,15 @@ struct Reader<'a> {
     scan: Scan<'a>,
     entries: Vec<Entry>,
     programs: Vec<(usize, Pe)>,
+    /// Something inside was not looked at: too large, too many, too deep, damaged or locked away.
+    partly: bool,
     out: Vec<Finding>,
 }
 
-/// Whether `b` is an archive this module opens (an Office file is a zip read elsewhere).
+/// Which archive `b` is, if it is one this module opens.
 fn label(b: &[u8]) -> Option<&'static str> {
     if extract::kind(b) == Kind::Zip {
-        (!extract::is_office_package(b)).then_some("zip")
+        Some("zip")
     } else if rar::is_rar(b) {
         Some("rar")
     } else if sevenz::is_7z(b) {
@@ -135,13 +139,25 @@ fn label(b: &[u8]) -> Option<&'static str> {
 /// Findings of everything inside an archive or disk image, as `<rule>@<label>` with the entry's
 /// name. Nothing when `b` is no archive or lies too deep.
 pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
-    let Some(label) = label(b).filter(|_| scan.depth < MAX_DEPTH) else { return Vec::new() };
-    let mut r = Reader { label, scan, entries: Vec::new(), programs: Vec::new(), out: Vec::new() };
+    let Some(label) = label(b) else { return Vec::new() };
+    if scan.depth >= MAX_DEPTH {
+        return if label == "msi" && msi::open(b).is_none() { Vec::new() } else { vec![partly(label)] };
+    }
+    let mut r = Reader { label, scan, entries: Vec::new(), programs: Vec::new(), partly: false, out: Vec::new() };
     let budget = extract::ZIP_BUDGET as usize;
     match label {
         "zip" => {
             let Ok(mut z) = extract::ZipReader::open(b, MAX_ENTRIES) else {
-                // Damaged, or built so that readers disagree on what is inside: said, not accused.
+                // Damaged, or built so that readers disagree on what is inside. With a program or
+                // script in it that is a way past scanners; otherwise it is said, not accused.
+                if let Some(n) = extract::zip_names_anyway(b).iter().find(|n| ext_of(n) != "jar" && RUNS_ON_CLICK.contains(&ext_of(n).as_str()) && !extract::has_java(b)) {
+                    let name = base_of(n);
+                    return vec![finding(
+                        "builtin.zip_unreadable_program".into(),
+                        format!("Tệp nén này bị hỏng hoặc được sắp đặt để không kiểm tra được, và bên trong có thứ chạy được ({name})."),
+                        format!("The archive is damaged or built so that it cannot be checked, and it holds something that runs ({name})."),
+                    )];
+                }
                 return vec![Finding {
                     severity: Severity::Info,
                     ..finding(
@@ -152,11 +168,30 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
                 }];
             };
             r.entries = z.entries.iter().map(|e| Entry { path: e.name.clone(), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect();
+            r.partly = z.total() > MAX_ENTRIES;
+            // An Office file's own parts are read by the Office checks. What does not belong in one is
+            // looked at here: any zip with a file named [Content_Types].xml passes for one.
+            let office = extract::is_office_package(b);
             for i in 0..r.entries.len() {
+                let ext = ext_of(&r.entries[i].path);
+                if office && !PROGRAM_EXT.contains(&ext.as_str()) && !ARCHIVE_EXT.contains(&ext.as_str()) {
+                    continue;
+                }
+                // Too large to unpack, and next to nothing when packed: padding, like large.rs finds.
+                let (size, packed) = (z.entries[i].size, z.entries[i].packed);
+                if size > PACKED_CAP as u64 && packed < size / 10 && ["exe", "scr", "com", "dll", "pif", "cpl"].contains(&ext.as_str()) && !r.entries[i].encrypted {
+                    let f = crate::programs::padded();
+                    let name = base_of(&r.entries[i].path);
+                    r.out.push(Finding { rule: format!("{}@zip", f.rule), message_vi: format!("Trong tệp nén có {name}: {}", f.message_vi), message_en: f.message_en.map(|m| format!("Inside the archive, {name}: {m}")), ..f });
+                    continue;
+                }
                 // Pictures and compiled Java are most of the bytes in ordinary archives and run
                 // nothing: a look at their first bytes is enough, unless those say otherwise.
                 let inert = INERT_EXT.contains(&ext_of(&r.entries[i].path).as_str()) && !r.entries[i].encrypted;
-                let data = if inert && !z.starts_active(i) { None } else { z.read(i, PACKED_CAP as u64) };
+                if inert && !z.starts_active(i) {
+                    continue;
+                }
+                let data = z.read(i, PACKED_CAP as u64);
                 if !r.entry(i, data.as_deref()) {
                     break;
                 }
@@ -180,11 +215,12 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             if l.headers_encrypted {
                 r.locked_names("7z");
             }
+            r.partly = l.entries.len() >= MAX_ENTRIES || (l.entries.is_empty() && !l.headers_encrypted);
             r.entries = l.entries.iter().map(|e| Entry { path: e.name.clone(), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect();
             sevenz::read(b, &l, PACKED_CAP, budget, |i, d| r.entry(i, d));
         }
         "cab" => {
-            r.cabinet(b, &HashMap::new(), budget);
+            r.cabinet(b, &HashMap::new(), budget * 2);
         }
         "msi" => {
             let Some(mut m) = msi::open(b) else { return Vec::new() };
@@ -192,7 +228,7 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             // One budget for all its cabinets.
             let end = extract::shared_left().saturating_sub(extract::ZIP_BUDGET);
             msi::each_carried(&mut m, |c| match c {
-                msi::Carried::Cabinet(cab, names) => r.cabinet(&cab, &names, extract::shared_left().saturating_sub(end) as usize) && extract::shared_left() > end,
+                msi::Carried::Cabinet(cab, names) => r.cabinet(&cab, names, extract::shared_left().saturating_sub(end) as usize) && extract::shared_left() > end,
                 msi::Carried::Helper(name, data) => {
                     r.entries.push(Entry { path: name, size: data.len() as u64, encrypted: false, hidden: false });
                     r.entry(r.entries.len() - 1, Some(&data))
@@ -205,14 +241,16 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
                 let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
                 if ext_of(name) == "tgz" { format!("{stem}.tar") } else { stem.to_string() }
             });
-            let Some(data) = tar::gunzip(b, PACKED_CAP) else { return Vec::new() };
+            let Some(data) = tar::gunzip(b, PACKED_CAP) else { return vec![partly(label)] };
+            r.partly = data.len() >= PACKED_CAP;
             r.entries = vec![Entry { path: inner, size: data.len() as u64, encrypted: false, hidden: false }];
             r.entry(0, Some(&data));
         }
         "iso" => {
             // Files of an honest image do not overlap, so together they are no larger than it. A
-            // crafted one lists the same bytes thousands of times: past the image's own size, names only.
-            let mut left = b.len();
+            // crafted one lists the same bytes thousands of times, or puts one decoy over all the
+            // others: several times its size is read, then names only.
+            let mut left = b.len().saturating_mul(4);
             let files = iso::list(b);
             r.entries = files.iter().map(|e| Entry { path: e.path.clone(), size: e.size as u64, encrypted: false, hidden: e.hidden }).collect();
             for (i, e) in files.iter().enumerate() {
@@ -226,7 +264,8 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             }
         }
         _ => {
-            let files = tar::list(b);
+            let (files, complete) = tar::list(b);
+            r.partly = !complete;
             r.entries = files.iter().map(|e| Entry { path: e.name.clone(), size: e.size as u64, encrypted: false, hidden: false }).collect();
             for (i, e) in files.iter().enumerate() {
                 if !r.entry(i, Some(&b[e.offset..e.offset + e.size])) {
@@ -238,7 +277,22 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
     if r.out.iter().all(|f| f.severity < Severity::Suspicious) {
         r.together();
     }
+    if r.partly || crate::yara::spent() {
+        r.out.push(partly(label));
+    }
     r.out
+}
+
+/// "Safe" must not be said of what was never opened.
+fn partly(label: &str) -> Finding {
+    Finding {
+        severity: Severity::Info,
+        ..finding(
+            format!("builtin.archive_partly_checked@{label}"),
+            "Genra chưa xem được hết những gì bên trong tệp nén này (quá lớn, quá nhiều, quá sâu hoặc không giải nén được).".into(),
+            "Genra could not look at everything inside this archive (too large, too many files, too deep, or not possible to unpack).".into(),
+        )
+    }
 }
 
 impl Reader<'_> {
@@ -257,6 +311,7 @@ impl Reader<'_> {
     /// The files of a cabinet, under the names the installer gives them when it has any.
     fn cabinet(&mut self, b: &[u8], names: &HashMap<String, String>, budget: usize) -> bool {
         let mut l = cabinet::list(b);
+        self.partly |= l.files.len() > MAX_ENTRIES;
         l.files.truncate(MAX_ENTRIES);
         let first = self.entries.len();
         self.entries.extend(l.files.iter().map(|f| Entry {
@@ -278,6 +333,7 @@ impl Reader<'_> {
         // Past the budget nothing more can be unpacked, and "cannot be read" would be said of
         // documents that are fine.
         if extract::shared_left() == 0 || !extract::shared_entry() {
+            self.partly = true;
             return false;
         }
         let label = self.label;
@@ -298,6 +354,8 @@ impl Reader<'_> {
         let mut found = Vec::new();
         if let Some(data) = data {
             let inner = crate::scan_named_at(&name, data, Scan { depth: self.scan.depth + 1, ..self.scan });
+            // A nested archive that was not fully checked leaves this one not fully checked.
+            self.partly |= inner.findings.iter().any(|f| f.severity == Severity::Info && f.family == "archive");
             for f in inner.findings.into_iter().filter(|f| f.severity >= Severity::Suspicious) {
                 found.push(Finding {
                     rule: if f.rule.contains('@') { f.rule } else { format!("{}@{label}", f.rule) },
@@ -315,6 +373,7 @@ impl Reader<'_> {
                 self.programs.push((i, p));
             }
         } else {
+            self.partly = true;
             for f in heur::name_findings(&name) {
                 found.push(Finding { rule: format!("{}@{label}", f.rule), ..f });
             }
@@ -324,7 +383,10 @@ impl Reader<'_> {
             let lone = self.entries.len() == 1;
             // A program that could be read and is properly signed is not a lure by its name alone.
             let signed = self.programs.last().is_some_and(|(j, p)| *j == i && p.signed);
-            if lure_program(&name) && !signed {
+            // Source code is full of payment.js and invoice.js. One whose text was read and does not
+            // talk to Windows is just that; and an installer names its own files as it likes.
+            let code = data.is_some() && ext == "js";
+            if lure_program(&name) && !signed && !code && label != "msi" {
                 found.push(finding(
                     format!("builtin.archive_lure_program@{label}"),
                     format!("Trong tệp nén là một chương trình đặt tên như giấy tờ ({name}): mở nó là chạy chương trình, không phải xem tài liệu."),
@@ -499,6 +561,56 @@ mod tests {
         let program = crate::pe::tests::build(&[(".text", 0x6000_0020, vec![0x90; 4096])], &[("KERNEL32.dll", &["VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread"])], false);
         assert_eq!(found("a.zip", &zip_of(&[("anh.png", &program), ("b.txt", b"x")])), ["builtin.program_injects@zip"]);
         assert!(found("a.zip", &zip_of(&[("anh.png", b"\x89PNG....")])).is_empty());
+    }
+
+    #[test]
+    fn what_was_not_opened_is_said() {
+        let note = |name: &str, b: &[u8]| scan_named(name, b, None, None).findings.iter().any(|f| f.rule.starts_with("builtin.archive_partly_checked") && f.severity == Severity::Info);
+        let plain: &[(&str, &[u8])] = &[("a.txt", b"hello"), ("anh.png", b"\x89PNG")];
+        assert!(!note("a.zip", &zip_of(plain)) && !note("a.7z", &seven(&[("a.txt", b"x", false)])) && !note("a.tar", &t::build(plain)));
+        // Too many files, a compressed RAR entry inside a zip, a damaged 7z, a cut-off tar.
+        let names: Vec<String> = (0..MAX_ENTRIES + 1).map(|i| format!("{i}.txt")).collect();
+        assert!(note("a.zip", &zip_of(&names.iter().map(|n| (n.as_str(), &b""[..])).collect::<Vec<_>>())));
+        assert!(note("a.7z", b"7z\xbc\xaf\x27\x1c\x00\x04 damaged and cut short here"));
+        assert!(note("a.tar", &t::build(plain)[..514]));
+        assert!(note("a.zip", &zip_of(&[("b.7z", b"7z\xbc\xaf\x27\x1c\x00\x04 damaged and cut short here")])), "passed up from inside");
+    }
+
+    #[test]
+    fn decoys_do_not_hide_what_is_beside_them() {
+        // A zip that passes for an Office file.
+        assert_eq!(found("hoa-don.zip", &zip_of(&[("[Content_Types].xml", b"<Types/>"), ("Hoa don.js", DROPPER)])), ["builtin.script_download_run@zip"]);
+        // A cabinet where a text file covers the same bytes as the script.
+        let mut cab = cabinet::tests::build(&[("a.txt", DROPPER), ("b.js", b"x")], cab::CompressionType::MsZip);
+        let second = memchr::memmem::find(&cab, b"b.js").unwrap() - 16;
+        cab[second..second + 4].copy_from_slice(&(DROPPER.len() as u32).to_le_bytes());
+        cab[second + 4..second + 8].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(found("a.cab", &cab), ["builtin.script_download_run@cab"]);
+        // A tar whose real name is in the pax header before the file.
+        let head = b"24 path=x/Hoa don 12.js\n";
+        let mut tar = t::build(&[("pax", head), ("a.txt", DROPPER)]);
+        tar[156] = b'x';
+        tar[148..156].copy_from_slice(b"        ");
+        let sum: u32 = tar[..512].iter().map(|&c| u32::from(c)).sum();
+        tar[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        assert_eq!(found("a.tar", &tar), ["builtin.script_download_run@tar"]);
+        // Two names that differ only in case, one of them a program.
+        assert_eq!(found("a.zip", &zip_of(&[("a.exe", b"MZ"), ("A.EXE", b"MZ")])), ["builtin.zip_unreadable_program"]);
+        assert!(found("a.jar", &zip_of(&[("a.class", b"x"), ("A.class", b"x")])).is_empty());
+        assert!(found("a.zip", &zip_of(&[("lib.jar", &zip_of(&[("a.class", b"x"), ("A.class", b"x")]))])).is_empty());
+    }
+
+    #[test]
+    fn a_padded_program_in_a_zip() {
+        let mut b = b"MZ".to_vec();
+        b.resize(PACKED_CAP + 1, 0);
+        assert_eq!(found("a.zip", &zip_of(&[("xem.exe", &b)])), ["builtin.program_padded@zip"]);
+    }
+
+    #[test]
+    fn source_code_named_after_paperwork() {
+        let code = b"export function pay(invoice) { return invoice.total; }";
+        assert!(found("app.zip", &zip_of(&[("src/payment.js", code), ("src/invoice.js", code)])).is_empty());
     }
 
     #[test]

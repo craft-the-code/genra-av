@@ -70,10 +70,12 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - "Đừng báo tệp này nữa" on a suspicious file, and after taking a file back from quarantine: Genra
   leaves that exact content alone from then on, and checks it again if it changes. The list stays on
   the computer and is shown in Cài đặt. A file rated malware can only be trusted after it was
-  quarantined and taken back.
+  quarantined and taken back; the folder guard leaves a file just taken back where it is, and says so.
+  A trusted file that is later found to be malware is reported again.
 - Advice for the kind of file at hand (a program, a shortcut, an archive, a remote-control tool)
   instead of macro advice for everything, names for every kind of finding in both languages, and a
-  note on "An toàn" when part of an archive could not be looked at.
+  note on "An toàn" when part of an archive could not be looked at (too large, too many files, too
+  deep, damaged, or a compressed RAR entry, which is judged by name only).
 
 ### Changed
 - Scans use several threads (half the processors, four at most), so a folder is read about three times

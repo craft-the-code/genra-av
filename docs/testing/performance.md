@@ -42,6 +42,6 @@ still scans with one.
 | 256 MB unpacked per archive, 4 GB and 20,000 entries per file with everything nested in it | `extract.rs`, `archive.rs` |
 | 64 MB per packed entry, one entry in memory at a time | `archive.rs` |
 | 128 MB for a 7z decoder | `sevenz.rs` |
-| 1.5 s of YARA per file, archive entries included | `yara.rs` |
+| 1.5 s of matching YARA rules per file, archive entries included; unpacking does not count | `yara.rs` |
 | One file over 16 MB at a time, whatever the number of threads | `scanner.rs` |
 | Files over 100 MB: 256 pieces of 4 KB, only for programs | `large.rs` |

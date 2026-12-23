@@ -177,6 +177,19 @@ mod tests {
     }
 
     #[test]
+    fn a_few_bytes_are_no_signature() {
+        // The directory entry points at eight zero bytes at the end of the file.
+        let mut b = plain(&[]);
+        let at = b.len() as u32;
+        b.extend([0u8; 8]);
+        let entry = 0x84 + 20 + 96 + 4 * 8;
+        b[entry..entry + 4].copy_from_slice(&at.to_le_bytes());
+        b[entry + 4..entry + 8].copy_from_slice(&8u32.to_le_bytes());
+        assert!(!pe::parse(&b).unwrap().signed);
+        assert_eq!(rules("Hoa don 12.exe", &b), ["named_like_paperwork"]);
+    }
+
+    #[test]
     fn padding_counts_when_it_is_most_of_a_large_file() {
         let mut b = plain(&[]);
         b.resize(b.len() + 12 * MB as usize, 0);
