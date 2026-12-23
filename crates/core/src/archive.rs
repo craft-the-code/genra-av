@@ -176,12 +176,11 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             }
         }
         "7z" => {
-            let mut l = sevenz::list(b);
+            let l = sevenz::list(b, MAX_ENTRIES);
             if l.headers_encrypted {
                 r.locked_names("7z");
             }
             r.entries = l.entries.iter().map(|e| Entry { path: e.name.clone(), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect();
-            l.entries.truncate(MAX_ENTRIES);
             sevenz::read(b, &l, PACKED_CAP, budget, |i, d| r.entry(i, d));
         }
         "cab" => {
@@ -510,6 +509,19 @@ mod tests {
         let big = zip_of(&many.iter().map(|(n, d)| (n.as_str(), *d)).collect::<Vec<_>>());
         // 450,000 entries claimed, 20,000 looked at.
         assert!(found("o.zip", &big).is_empty());
+    }
+
+    #[test]
+    fn archives_with_more_files_than_are_looked_at() {
+        let names: Vec<String> = (0..MAX_ENTRIES + 50).map(|i| format!("{i}.txt")).collect();
+        let mut files: Vec<(&str, &[u8], bool)> = names.iter().map(|n| (n.as_str(), &b"x"[..], false)).collect();
+        files.insert(5, ("Hoa don.js", DROPPER, false));
+        assert_eq!(found("nhieu.7z", &seven(&files)), ["builtin.script_download_run@7z"]);
+        let plain: Vec<(&str, &[u8])> = files.iter().map(|&(n, d, _)| (n, d)).collect();
+        assert_eq!(found("nhieu.zip", &zip_of(&plain)), ["builtin.script_download_run@zip"]);
+        assert_eq!(found("nhieu.tar", &t::build(&plain)), ["builtin.script_download_run@tar"]);
+        let cab = cabinet::tests::build(&plain, cab::CompressionType::MsZip);
+        assert_eq!(found("nhieu.cab", &cab), ["builtin.script_download_run@cab"]);
     }
 
     #[test]

@@ -6,7 +6,6 @@ use std::io::{Cursor, Read};
 
 /// Most memory one decoder or the header may ask for. 7-Zip's own "ultra" needs 64 MB.
 const MEMORY_KB: usize = 128 * 1024;
-const MAX_ENTRIES: usize = 20_000;
 /// The method id of 7z's encryption (AES-256 with SHA-256).
 const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
 
@@ -32,14 +31,15 @@ pub fn is_7z(b: &[u8]) -> bool {
     b.starts_with(b"7z\xbc\xaf\x27\x1c")
 }
 
-pub fn list(b: &[u8]) -> Listing {
+/// The first `max` files.
+pub fn list(b: &[u8], max: usize) -> Listing {
     let mut l = Listing::default();
     if !is_7z(b) {
         return l;
     }
     match Archive::read_with_memory_limit(&mut Cursor::new(b), &Password::empty(), MEMORY_KB) {
         Ok(a) => {
-            for (i, f) in a.files.iter().enumerate().filter(|(_, f)| !f.is_directory()).take(MAX_ENTRIES) {
+            for (i, f) in a.files.iter().enumerate().filter(|(_, f)| !f.is_directory()).take(max) {
                 // Windows attributes: 2 is "hidden".
                 l.entries.push(Entry { name: f.name().replace('\\', "/"), size: f.size(), encrypted: a.is_file_encrypted(i), hidden: f.windows_attributes() & 2 != 0 });
                 l.files.push(i);
@@ -115,7 +115,7 @@ pub(crate) mod tests {
     }
 
     fn all(b: &[u8], cap: usize) -> Vec<(String, Option<Vec<u8>>)> {
-        let l = list(b);
+        let l = list(b, 100);
         let mut out = Vec::new();
         read(b, &l, cap, 1 << 24, |i, d| {
             out.push((l.entries[i].name.clone(), d.map(<[u8]>::to_vec)));
@@ -127,7 +127,7 @@ pub(crate) mod tests {
     #[test]
     fn lists_and_reads() {
         let b = build(&[("a.txt", b"hello", false), ("x/b.dll", &[7u8; 5000], true)]);
-        let l = list(&b);
+        let l = list(&b, 100);
         assert_eq!((l.entries[1].name.as_str(), l.entries[1].size, l.entries[1].hidden, l.entries[1].encrypted), ("x/b.dll", 5000, true, false));
         assert_eq!(all(&b, 1 << 20), [("a.txt".into(), Some(b"hello".to_vec())), ("x/b.dll".into(), Some(vec![7u8; 5000]))]);
         // Over the limit for one file: named, not read.
