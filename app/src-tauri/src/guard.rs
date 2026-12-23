@@ -22,8 +22,6 @@ use tauri::{AppHandle, Emitter, Manager};
 const QUIET: Duration = Duration::from_secs(2);
 /// How often plugged-in drives and the watched folders are looked at again.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
-/// Files above this are not read (as for a file checked by hand).
-
 /// Names a browser, Zalo or Office uses while a file is still being written, or for its own lock
 /// files: never scanned (the finished file arrives under its real name).
 fn partial(name: &str) -> bool {

@@ -124,14 +124,7 @@ fn guarded(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Re
                 auto_quarantine: false,
             });
             if let Some(hit) = reputation.and_then(|r| r.lookup(&sha256)) {
-                findings.push(Finding {
-                    rule: format!("hash.{}", hit.file.trim_end_matches(".bin")),
-                    family: hit.family.clone(),
-                    severity: hit.severity,
-                    message_vi: format!("Tệp này khớp với mã độc đã biết ({}).", hit.source),
-                    message_en: Some(format!("This file matches known malware ({}).", hit.source)),
-                    auto_quarantine: hit.trusted,
-                });
+                findings.push(Finding::known_hash(hit));
             }
         }
         let verdict = findings.iter().map(|f| f.severity).max();
