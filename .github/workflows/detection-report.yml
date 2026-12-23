@@ -28,6 +28,10 @@ on:
         description: Run the malware scan on Windows and ask Windows Defender about suspicious files too (ADR 0004 layer 4)
         type: boolean
         default: false
+      clean_only:
+        description: Only the false-positive check (no samples fetched, no MalwareBazaar quota used)
+        type: boolean
+        default: false
   schedule:
     - cron: "17 3 * * 1"
 
@@ -40,10 +44,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  TYPES: "exe dll doc xls docm xlsm docx xlsx js vbs hta ps1 bat lnk zip rar 7z iso msi"
+  TYPES: "exe dll doc xls docm xlsm docx xlsx js vbs hta ps1 bat lnk zip rar 7z iso msi pdf"
 
 jobs:
   malware:
+    if: ${{ !inputs.clean_only }}
     runs-on: ${{ inputs.defender && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 60
     defaults:
@@ -112,7 +117,7 @@ jobs:
           find "$s" -type f -exec chmod a-x {} +
           # The scan's exit code says "something found"; an empty result is the failure to catch.
           # shellcheck disable=SC2086
-          "$CLI" scan $PACK_FLAGS ${{ inputs.defender && '--defender' || '' }} --json "$s" > malware.jsonl || true
+          "$CLI" scan $PACK_FLAGS ${{ inputs.defender && '--defender' || '' }} --json "$s" > malware.jsonl || [ $? -eq 1 ]
           cp "$tmp/zips/manifest.json" manifest.json
           rm -rf "$s" "$tmp/zips"
           echo "scanned: $(wc -l < malware.jsonl)"
@@ -152,15 +157,30 @@ jobs:
           # Office files without macros, made fresh so nothing in them is ours or borrowed.
           python -m pip install --quiet python-docx==1.1.2 openpyxl==3.1.5
           python scripts/eval/make_clean_office.py clean/office 200
-          ./target/release/genra-av.exe scan $PACK_FLAGS --json clean/office > clean-office.jsonl || true
-          ./target/release/genra-av.exe scan $PACK_FLAGS --json "C:/Windows/System32" > clean-system32.jsonl 2>/dev/null || true
+          ./target/release/genra-av.exe scan $PACK_FLAGS --json clean/office > clean-office.jsonl || [ $? -eq 1 ]
+          ./target/release/genra-av.exe scan $PACK_FLAGS --json "C:/Windows/System32" > clean-system32.jsonl || [ $? -eq 1 ]
           # Shortcuts and scripts Windows and installed programs ship: the false-positive check for
           # the shortcut and script heuristics.
           ./target/release/genra-av.exe scan $PACK_FLAGS --json \
             "C:/ProgramData/Microsoft/Windows/Start Menu" "C:/Users/Public/Desktop" \
             "C:/Windows/System32/WindowsPowerShell/v1.0/Modules" "C:/Program Files/WindowsPowerShell/Modules" \
-            > clean-scripts.jsonl 2>/dev/null || true
+            > clean-scripts.jsonl || [ $? -eq 1 ]
           wc -l clean-*.jsonl
+          # Exit code 1 means "something flagged"; anything else ended the scan early and fails the job.
+      - name: What was flagged
+        run: |
+          python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json
+          n = 0
+          for path in sorted(glob.glob("clean-*.jsonl")):
+              for line in open(path, encoding="utf-8"):
+                  r = json.loads(line)
+                  n += 1
+                  bad = [f["rule"] for f in r["findings"] if f["severity"] != "info"]
+                  if bad:
+                      print(f"- `{r['path']}`: {', '.join(bad)}")
+          print(f"\n{n} clean files scanned")
+          EOF
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clean-results
