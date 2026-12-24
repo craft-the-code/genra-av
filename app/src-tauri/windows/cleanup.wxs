@@ -9,7 +9,10 @@
        every start.
      - The login item goes only on a real uninstall. The app sets it once (settings.autostart_applied),
        so deleting it while an upgrade removes the old version would switch "Mở cùng máy" off for good.
-     Both act on the HKCU of the user who uninstalls. -->
+     Both act on the HKCU of the user who uninstalls.
+
+     Left in place on purpose, in %LOCALAPPDATA%\Genra AV: quarantined files (the user may still want
+     one back), the undo journal, settings and the list of trusted files. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
     <DirectoryRef Id="TARGETDIR">

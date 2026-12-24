@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
-## [0.5.0] - not released yet
+## [0.5.0] - 2026-12-24
 
 ### Added
 - Windows programs judged by their shape (detection stream). Suspicious, whoever made them: a
