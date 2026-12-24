@@ -247,6 +247,26 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
     out
 }
 
+/// What one command or script of an installer gives away.
+fn judge(ext: &str, text: &str) -> Vec<Finding> {
+    if ext == "bat" {
+        return heur::installer_command(text);
+    }
+    let name = format!("a.{ext}");
+    let mut f = heur::script_findings(&name, text.as_bytes());
+    f.extend(heur::script_shape_findings(&name, text.as_bytes()));
+    f
+}
+
+pub fn flags(ext: &str, text: &str) -> bool {
+    !judge(ext, text).is_empty()
+}
+
+/// Every command and script the package runs while installing, for whoever looks into a finding.
+pub fn what_it_runs(b: &[u8]) -> Option<Vec<(&'static str, String)>> {
+    open(b).map(|mut m| commands(&mut m))
+}
+
 /// The shape of a package for the detection report: kinds and counts, no text from inside.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Shape {
@@ -288,14 +308,7 @@ pub fn table_findings(m: &mut Msi<'_>) -> Vec<Finding> {
             m.partly = true;
             break;
         }
-        let found = if ext == "bat" {
-            heur::installer_command(&text)
-        } else {
-            let name = format!("a.{ext}");
-            let mut f = heur::script_findings(&name, text.as_bytes());
-            f.extend(heur::script_shape_findings(&name, text.as_bytes()));
-            f
-        };
+        let found = judge(ext, &text);
         for f in found {
             let rule = format!("{}@msi", f.rule);
             if !out.iter().any(|o| o.rule == rule) {

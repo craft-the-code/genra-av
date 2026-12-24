@@ -287,6 +287,21 @@ def unpack(path: str) -> None:
         print(f"could not unpack {path}: {e}", file=sys.stderr)
 
 
+def explain(out: str) -> None:
+    """Log which commands of the clean installers the engine flags, so a false positive can be fixed
+    from the run's log. These are public installers; samples are never passed here."""
+    cli = next((p for p in ("target/release/genra-av.exe", "target/release/genra-av") if os.path.exists(p)), None)
+    if not cli:
+        return
+    for root, _, names in os.walk(out):
+        for name in names:
+            if name.lower().endswith(".msi"):
+                r = subprocess.run([cli, "explain", os.path.join(root, name)], capture_output=True, timeout=300)
+                lines = [line for line in r.stdout.decode("utf-8", "replace").splitlines() if "FLAGGED" in line]
+                for line in lines[:10]:
+                    print(f"explain {name}: {line.strip()}", file=sys.stderr)
+
+
 def fetch(out: str, listing: str) -> None:
     with open(listing, encoding="utf-8") as f:
         files = json.load(f)["files"]
@@ -313,6 +328,7 @@ def fetch(out: str, listing: str) -> None:
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         done = list(pool.map(one, files))
     ok, bad = sum(done), len(done) - sum(done)
+    explain(out)
     n = sum(len(fs) for _, _, fs in os.walk(out))
     print(f"clean corpus: {ok} pinned files fetched, {bad} skipped, {n} files on disk", file=sys.stderr)
 

@@ -47,6 +47,9 @@ enum Cmd {
     /// Structural facts about files, one JSON line each, for rule work on samples that stay on a CI
     /// runner: sections, entropy, imports, archive entry names, script flags. Never content.
     Facts { paths: Vec<PathBuf> },
+    /// What a Windows installer (.msi) runs while installing, and which of it Genra flags: for looking
+    /// into a false positive. Prints content, unlike `facts`: not for samples on a CI runner.
+    Explain { paths: Vec<PathBuf> },
     /// Scan the places threats arrive: Downloads, Desktop, Documents, Zalo received files,
     /// Excel startup folders and removable drives. Remembers clean files between runs.
     QuickScan {
@@ -167,6 +170,22 @@ fn run() -> Result<bool> {
                     let Ok(bytes) = std::fs::read(entry.path()) else { continue };
                     let name = entry.file_name().to_string_lossy();
                     println!("{}", serde_json::to_string(&genra_av_core::facts::facts(&name, &bytes))?);
+                }
+            }
+            Ok(false)
+        }
+        Cmd::Explain { paths } => {
+            for path in &paths {
+                let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                let Some(runs) = genra_av_core::msi::what_it_runs(&bytes) else {
+                    println!("{}: not a Windows installer", path.display());
+                    continue;
+                };
+                println!("{}: {} commands", path.display(), runs.len());
+                for (kind, text) in runs {
+                    let flagged = genra_av_core::msi::flags(kind, &text);
+                    let mark = if flagged { "FLAGGED" } else { "       " };
+                    println!("  {mark} [{kind}] {}", text.chars().take(1500).collect::<String>().replace(['\r', '\n'], " "));
                 }
             }
             Ok(false)
