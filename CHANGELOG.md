@@ -82,6 +82,10 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   faster on a computer with eight or more; findings keep their order, "Dừng" now stops between files
   instead of between folders, and files over 16 MB are read one at a time so memory does not grow.
   Pictures, fonts and compiled Java inside zip files are only looked at by their first bytes.
+- An archive or disk image is never moved without asking because of a file inside it, whoever found it
+  (a rule, a hash list, YARA or Windows Defender): a backup must not disappear for one old workbook.
+- One file, everything inside it included, takes at most a minute; a result cut short is said and tried
+  again at the next scan.
 - Programs over the size limit are no longer skipped unseen: one that is mostly padding is read
   without it and reported. Large installers are still "not checked".
 - The false-positive check scans 1,615 pinned public files (724 before): 86 packages from

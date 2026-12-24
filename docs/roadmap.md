@@ -53,12 +53,11 @@ Catch and clean the common malware people get, not only Office macros, while sta
 
 ## Detection stream (from 22/12, towards 0.5.0)
 
-Where it stands after the first pass (run of 23/12, `docs/detection/2026-12-23.md`, 400 samples):
-rules, heuristics and YARA alone catch **58 %, up from 26 %**, but only **31 % of the 115 samples no
-earlier run had**. The checks were designed from the other 285, so 31 % is the figure to plan with.
-Time-split: 25 % of 24 samples. The 80 % target is far away. Twenty of the 115 are one new HTA
-campaign, all missed. Programs (exe 10 %, dll 35 %), 7z (20 %), zip (20 %) and pdf (10 %) are the weak
-rows.
+Where it stands (run of 24/12, `docs/detection/2026-12-24.md`, 400 samples): on the **123 samples no
+earlier run had, rules, heuristics and YARA alone catch 35 %** (43). On all 400 it is 59 %, up from 26 %,
+but the checks were designed from the other 277, so 35 % is the figure to plan with. Time-split: 20 % of
+20 samples. The 80 % target is far away. Programs (exe, dll), 7z, zip, pdf and a new HTA campaign are the
+weak rows.
 
 Hoan's calls (22/12):
 - **The 80 % target is time-split**: samples first seen *after* the pack was built, so a hash list
@@ -79,12 +78,14 @@ The first list of 11, all built by 24/12:
 - [x] 9, 10. Documents, PDF, scripts (#52, #53); the gaps the 22/12 facts showed (#58).
 - [x] Beyond the list: scans on several threads and padded giants (#60); trusting a file and plain
       advice (#61).
-- [ ] 11. 0.5.0: notes and version ready; Hoan tags, after the check below.
+- [x] Two independent reviews of the whole stack, fixed in #63.
+- [ ] 11. 0.5.0: notes and version ready; Hoan tags after pushing the two workflow patches.
 
-**Before the 0.5.0 tag: scan the whole clean corpus once.** On 23/12 a bug (a 7z with over 2,000
-files, fixed in #56) ended that scan after 9 of 126 sources, so the new checks on programs have met
-System32 and a Mac's developer files, not yet the 86 everyday packages. 4 of 27,021 files were flagged:
-two Chocolatey scripts that do download and run code, and two locked test archives holding programs.
+The whole clean corpus was scanned for the first time on 24/12: 102,117 files from 124 of 126 sources.
+UniKey, UltraViewer and WinRAR are clean. Three everyday installers were flagged and fixed (Node.js,
+mRemoteNG, MobaXterm). What is still flagged, 9 files, is known: four build and install scripts that do
+download and run code, two test archives with a password that hold programs, and three of Apache POI's
+test documents with macros.
 
 Next, by what the run missed:
 1. Executables: the shape checks find few. The static model of strategy.md (layer 4) is the real step.

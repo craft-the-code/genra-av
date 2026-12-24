@@ -10,6 +10,7 @@ Not for marketing copy until three weekly runs in a row are green and Hoan says 
 
 | Date | Time-split | Rules and heuristics alone | New samples only | With hash lists | False positives | Samples | Run |
 |---|---:|---:|---:|---:|---:|---:|---|
+| [2026-12-24](2026-12-24.md) | 20 % | 59 % | 35 % | 89 % | 11 of 102117 | 400 | [run](https://github.com/craft-the-code/genra-av/actions/runs/51490700519) |
 | [2026-12-23](2026-12-23.md) | 25 % | 58 % | 31 % | 88 % | 4 of 27021 | 400 | [run](https://github.com/craft-the-code/genra-av/actions/runs/51406719420) |
 | [2026-12-22](2026-12-22.md) | 5 % | 26 % | – | 85 % | 0 of 24910 | 400 | [run](https://github.com/craft-the-code/genra-av/actions/runs/51006825199) |
 | [2026-12-21](2026-12-21.md) | – | 26 % | – | 89 % | 0 of 24928 | 380 | [run](https://github.com/craft-the-code/genra-av/actions/runs/50780627046) |
