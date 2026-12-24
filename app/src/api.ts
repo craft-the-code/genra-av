@@ -103,6 +103,7 @@ export interface Entry {
   hits?: number;
   undo?: Undo;
   undone: boolean;
+  undone_at?: number;
   can_undo: boolean;
   /** Quick scan: the files it found. */
   items?: HitItem[];

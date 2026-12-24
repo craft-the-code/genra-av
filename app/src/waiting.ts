@@ -54,7 +54,7 @@ export function waitingFiles(
     if (e.verdict && (e.kind === "check" || back)) {
       for (const path of new Set(e.sources?.length ? e.sources : e.path ? [e.path] : [])) {
         if (e.ignored?.includes(path)) continue;
-        add({ path, name: path.split(/[\\/]/).pop() || e.name, sure: e.verdict === "malware", hash_only: false, family: e.family ?? "", entry: e.id }, e.at);
+        add({ path, name: path.split(/[\\/]/).pop() || e.name, sure: e.verdict === "malware", hash_only: false, family: e.family ?? "", entry: e.id }, e.undone_at ?? e.at);
       }
     }
     if (e.kind !== "quick_scan") continue;

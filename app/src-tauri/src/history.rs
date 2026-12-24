@@ -73,6 +73,9 @@ pub struct Entry {
     pub undo: Option<Undo>,
     #[serde(default)]
     pub undone: bool,
+    /// When it was undone: the files are as they were before from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at: Option<i64>,
     /// Scan: when it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<i64>,
@@ -130,6 +133,7 @@ impl Entry {
             hits: None,
             undo: None,
             undone: false,
+            undone_at: None,
             started: None,
             ignored: Vec::new(),
             left: false,
@@ -160,13 +164,22 @@ impl History {
             // Checking many files at once must push out neither an undo, nor the last scan, nor a find
             // that still waits for the user.
             let old = &self.entries[1..];
-            let scans = old.iter().filter(|e| e.kind == Kind::QuickScan).count();
+            // The newest scan is what the overview speaks of.
+            let newest = old.iter().position(|e| e.kind == Kind::QuickScan);
             let i = old
                 .iter()
                 .rposition(Entry::spare)
-                .or_else(|| old.iter().rposition(|e| scans > 1 && e.kind == Kind::QuickScan && e.items.is_empty()))
+                .or_else(|| old.iter().rposition(|e| e.kind == Kind::QuickScan && e.items.is_empty()).filter(|i| Some(*i) != newest))
                 .map_or(self.entries.len() - 1, |i| i + 1);
-            self.entries.remove(i);
+            let gone = self.entries.remove(i);
+            // A clean check answered the finds before it: without it they would wait again.
+            if gone.kind == Kind::Check && gone.verdict.is_none() && gone.unchecked == 0 && gone.path.is_some() {
+                let mut at = 0;
+                self.entries.retain(|e| {
+                    at += 1;
+                    at <= i || e.kind != Kind::Check || e.path != gone.path
+                });
+            }
         }
         self.save()
     }
@@ -174,6 +187,7 @@ impl History {
     pub fn mark_undone(&mut self, undo: &Undo) -> Result<()> {
         for e in self.entries.iter_mut().filter(|e| e.undo.as_ref() == Some(undo)) {
             e.undone = true;
+            e.undone_at = Some(crate::util::now());
         }
         self.save()
     }
@@ -209,7 +223,7 @@ mod tests {
         h.mark_undone(&Undo::Quarantine { id: "q1".into() }).unwrap();
         let again = History::load(&dir);
         assert_eq!(again.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-        assert!(again.entries[0].undone);
+        assert!(again.entries[0].undone && again.entries[0].undone_at.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -233,6 +247,17 @@ mod tests {
         h.entries.iter_mut().for_each(|e| e.kind = Kind::Fix);
         h.push(Entry::new(Kind::Check, "only check")).unwrap();
         assert_eq!((h.entries.len(), h.entries[0].name.as_str()), (KEEP, "only check"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_find_that_was_cleared_does_not_outlive_what_cleared_it() {
+        let dir = std::env::temp_dir().join(format!("genra-app-history-cleared-{}", std::process::id()));
+        let check = |verdict| Entry { path: Some("/x/a.exe".into()), verdict, ..Entry::new(Kind::Check, "a.exe") };
+        let mut h = History { path: dir.join("history.json"), entries: vec![check(None), check(Some(Severity::Malware))] };
+        h.entries.splice(0..0, (0..KEEP - 2).map(|_| Entry::new(Kind::Fix, "")));
+        h.push(Entry::new(Kind::Fix, "")).unwrap();
+        assert!(h.entries.iter().all(|e| e.kind == Kind::Fix));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

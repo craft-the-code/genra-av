@@ -1575,7 +1575,7 @@ function spoken(): string {
   if (q.running) return t(q.waiting ? "band.waiting.title" : q.scope === "full" ? "band.running.full" : q.scope === "folder" ? "band.running.folder" : "band.running.title");
   const r = q.result;
   if (!r) return "";
-  return r.hits.length ? t("history.quick.hits", { files: nf(r.files_seen), hits: r.hits.length }) : t(r.stopped ? "history.quick.stopped" : r.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(r.files_seen), n: nf(r.unchecked) });
+  return r.hits.length ? t("history.quick.hits", { files: nf(r.files_seen), hits: r.hits.length }) : t(r.stopped ? "history.quick.stopped" : r.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(r.files_seen), n: nf(r.unchecked) }) + (r.partly ? ` · ${t("history.partly", { n: nf(r.partly) })}` : "");
 }
 
 /** Lies over whatever is on screen while a file is held above the window; nothing under it changes

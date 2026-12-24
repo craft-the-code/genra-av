@@ -43,6 +43,11 @@ test("undoing a repair brings back all it took, whatever later scans said", () =
   assert.deepEqual(names([e("quick_scan", 40), undone, e("quick_scan", 10, { items: [item("a")] })]), ["a", "XLSTART/p"]);
 });
 
+test("a clean check of the clean copy says nothing once the repair is undone", () => {
+  const undone = e("repair", 20, { sources: ["a"], verdict: "malware", undone: true, undone_at: 30 });
+  assert.deepEqual(names([e("check", 25, { path: "a" }), undone]), ["a"]);
+});
+
 test("a repair recorded by an older version still counts", () => {
   assert.deepEqual(names([e("repair", 12, { path: "a" }), e("check", 10, { path: "a", verdict: "malware" })]), []);
 });
