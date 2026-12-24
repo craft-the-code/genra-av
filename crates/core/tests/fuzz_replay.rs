@@ -35,7 +35,7 @@ fn run(target: &str, data: &[u8]) {
             let _ = genra_av_core::heur::lnk_findings(data);
         }
         "iso" => {
-            for e in genra_av_core::iso::list(data) {
+            for e in genra_av_core::iso::list(data).0 {
                 let _ = &data[e.offset..e.offset + e.size];
             }
         }

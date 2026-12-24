@@ -60,6 +60,8 @@ pub fn list() -> Vec<Trusted> {
 pub fn add(sha256: &str, name: &str, sure: bool) -> anyhow::Result<()> {
     anyhow::ensure!(valid(sha256), "not a SHA-256");
     let mut s = STORE.write().map_err(|_| anyhow::anyhow!("the list is locked"))?;
+    // Trusting a file twice never forgets that Genra was sure about it.
+    let sure = sure || s.list.iter().any(|t| t.sure && t.sha256.eq_ignore_ascii_case(sha256));
     s.list.retain(|t| !t.sha256.eq_ignore_ascii_case(sha256));
     s.list.insert(0, Trusted { sha256: sha256.to_ascii_lowercase(), name: name.chars().take(200).collect(), at: crate::util::now(), sure });
     s.list.truncate(MAX);
@@ -76,16 +78,35 @@ pub fn remove(sha256: &str) -> anyhow::Result<()> {
 /// that deliberate step first: a press on the threat screen must not wave malware through.
 static TAKEN_BACK: RwLock<Vec<(PathBuf, String)>> = RwLock::new(Vec::new());
 
+/// One spelling per place. Quarantine keeps the resolved path, which Windows writes as
+/// `\\?\C:\Users\...`; the folder guard and the window say `C:\Users\...`.
+fn place(path: &Path) -> PathBuf {
+    let whole = match (path.parent().map(std::fs::canonicalize), path.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    };
+    if cfg!(windows) { PathBuf::from(plain_windows(&whole.to_string_lossy())) } else { whole }
+}
+
+fn plain_windows(p: &str) -> String {
+    let p = match p.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
+    };
+    p.to_lowercase()
+}
+
 pub fn taken_back(path: &Path, sha256: &str) {
     if let Ok(mut t) = TAKEN_BACK.write() {
-        t.push((path.to_path_buf(), sha256.to_ascii_lowercase()));
+        t.push((place(path), sha256.to_ascii_lowercase()));
     }
 }
 
 /// This exact file, at this place, was just taken back: the guard reports it instead of moving it
 /// away again before the user can say anything.
 pub fn was_taken_back(path: &Path, sha256: &str) -> bool {
-    TAKEN_BACK.read().is_ok_and(|t| t.iter().any(|(p, h)| p == path && h.eq_ignore_ascii_case(sha256)))
+    let path = place(path);
+    TAKEN_BACK.read().is_ok_and(|t| t.iter().any(|(p, h)| *p == path && h.eq_ignore_ascii_case(sha256)))
 }
 
 /// Whether the user may trust the file at `path`, given what the scan says about it.
@@ -131,6 +152,21 @@ mod tests {
         remove(&first.sha256).unwrap();
         assert!(scan(&script("")).verdict.is_some());
         assert!(add("../x", "a", false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_place_however_it_is_written() {
+        assert_eq!(plain_windows(r"\\?\C:\Users\Lan\Downloads\a.exe"), plain_windows(r"C:\Users\lan\Downloads\a.exe"));
+        assert_eq!(plain_windows(r"\\?\UNC\server\ke toan\a.exe"), r"\\server\ke toan\a.exe");
+        // The resolved and the plain path of one folder (on Windows they differ by the prefix, on a
+        // Mac the temporary folder is behind a link).
+        let dir = std::env::temp_dir().join(format!("genra-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let resolved = std::fs::canonicalize(&dir).unwrap().join("a.exe");
+        taken_back(&resolved, &"1".repeat(64));
+        assert!(was_taken_back(&dir.join("a.exe"), &"1".repeat(64)));
+        assert!(!was_taken_back(&dir.join("a.exe"), &"2".repeat(64)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -405,7 +405,7 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
     let p = st.allowed(&path).map_err(|e| failure("not_allowed", e))?;
     let rules = st.rules();
     let data = st.data.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p))
+    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
         .await
         .map_err(|e| failure("other", e))??;
     let name = record_quarantine(&st, &item);
@@ -1011,13 +1011,21 @@ async fn report_false_positive(st: State<'_, AppState>, sha256: String, rule_id:
 
 /// "Đừng báo tệp này nữa": the file's content as it is now is left alone from here on.
 #[tauri::command]
-async fn trust_file(app: AppHandle, path: String) -> Result<(), String> {
+async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Result<(), String> {
     let st = app.state::<AppState>();
     let p = st.allowed(&path)?;
     let rules = st.rules();
     tauri::async_runtime::spawn_blocking(move || {
         let size = std::fs::metadata(&p).map_err(|e| format!("read: {e}"))?.len();
-        let report = quick::checked_quiet(quick::scan_path(&p, size, &rules)?, &p, &rules);
+        // Judged without the trust list: a file already on it must not look harmless here.
+        let mut report = quick::scan_path(&p, size, &rules)?;
+        genra_av_machine::rails::signed_file_rail(&mut report, &p);
+        // What is trusted is what the user was shown, or what was just taken back; not whatever a
+        // running program has put there since.
+        let shown = sha256.is_some_and(|s| s.eq_ignore_ascii_case(&report.sha256)) || trusted::was_taken_back(&p, &report.sha256);
+        if !shown {
+            return Err("changed".into());
+        }
         if !trusted::may_trust(&p, &report) {
             return Err("malware".into());
         }

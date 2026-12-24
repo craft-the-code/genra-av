@@ -23,13 +23,14 @@ pub fn gzip_name(b: &[u8]) -> Option<String> {
     d.header()?.filename().map(|n| String::from_utf8_lossy(n).into_owned())
 }
 
-/// The file inside a gzip, at most `cap` bytes of it.
-pub fn gunzip(b: &[u8], cap: usize) -> Option<Vec<u8>> {
+/// The file inside a gzip, at most `cap` bytes of it, and whether that is all of it.
+pub fn gunzip(b: &[u8], cap: usize) -> Option<(Vec<u8>, bool)> {
     let mut out = Vec::new();
     let read = flate2::read::MultiGzDecoder::new(b).take(cap as u64).read_to_end(&mut out);
     crate::extract::shared_charge(out.len() as u64);
     // A cut-off or oversized stream: what came out is still worth reading.
-    (read.is_ok() || !out.is_empty()).then_some(out)
+    let whole = read.is_ok() && out.len() < cap;
+    (read.is_ok() || !out.is_empty()).then_some((out, whole))
 }
 
 /// The header checksum is right, so this is a tar whatever it is called.
@@ -68,7 +69,7 @@ pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
     let (mut long, mut long_size): (Option<String>, Option<usize>) = (None, None);
     while out.len() < MAX_ENTRIES && b.get(o..).is_some_and(is_tar) {
         let h = &b[o..o + BLOCK];
-        let Some(size) = size(&h[124..136]).map(|s| if matches!(h[156], b'L' | b'x' | b'g') { s } else { long_size.take().unwrap_or(s) }) else { break };
+        let Some(size) = size(&h[124..136]).map(|s| if matches!(h[156], b'L' | b'K' | b'x' | b'g') { s } else { long_size.take().unwrap_or(s) }) else { break };
         let at = o + BLOCK;
         let Some(end) = at.checked_add(size).filter(|&e| e <= b.len()) else { break };
         match h[156] {
@@ -77,11 +78,13 @@ pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
                 long = pax(&b[at..end], "path").or(long);
                 long_size = pax(&b[at..end], "size").and_then(|s| s.parse().ok());
             }
-            0 | b'0' | b'7' => {
+            // Links, devices and folders hold nothing. Everything else is unpacked as a file, types no
+            // standard names included.
+            b'1'..=b'6' | b'K' | b'g' | b'D' | b'V' => {}
+            _ => {
                 let short = if &h[257..262] == b"ustar" && h[345] != 0 { format!("{}/{}", text(&h[345..500]), text(&h[..100])) } else { text(&h[..100]) };
                 out.push(Entry { name: long.take().unwrap_or(short), offset: at, size });
             }
-            _ => {}
         }
         o = end.next_multiple_of(BLOCK);
     }
@@ -132,8 +135,11 @@ pub(crate) mod tests {
         for cut in 0..t.len() {
             list(&t[..cut]);
         }
-        assert_eq!(gunzip(&gzip(b"abc"), 10).unwrap(), b"abc");
-        assert_eq!(gunzip(&gzip(&[0; 5000]), 10).unwrap().len(), 10);
+        assert_eq!(gunzip(&gzip(b"abc"), 10).unwrap(), (b"abc".to_vec(), true));
+        let (cut, whole) = gunzip(&gzip(&[0; 5000]), 10).unwrap();
+        assert!(cut.len() == 10 && !whole);
+        let z = gzip(&crate::pe::tests::random(5000, 3));
+        assert!(!gunzip(&z[..z.len() - 500], 1 << 20).unwrap().1);
         assert!(gunzip(b"\x1f\x8b\x08junk", 10).is_none());
     }
 }

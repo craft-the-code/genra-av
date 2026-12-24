@@ -69,6 +69,8 @@ pub struct Report {
     pub verdict: Option<Severity>,
     /// The file's hash is on the pack's allow list, so rule matches were dropped.
     pub allowed: bool,
+    /// The scan ran out of time: another try may see more, so this result is not remembered.
+    pub incomplete: bool,
 }
 
 impl Report {
@@ -96,14 +98,31 @@ const REACHES_OUT: &[&str] = &[
 
 /// Version of the built-in checks. Part of the scan cache's fingerprint: raising it makes every
 /// cached "clean" verdict be checked again with the new checks.
-pub const ENGINE: u32 = 6;
+pub const ENGINE: u32 = 7;
 
 /// [`scan_with`] plus the checks that need the file's name: disguised names, scripts and shortcuts
 /// by type, and what is inside archives (each entry scanned the same way, a few levels deep).
 pub fn scan_named(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Reputation>) -> Report {
     guarded(bytes, pack, reputation, || {
         // One YARA time budget for the file and every archive entry inside it.
-        yara::with_budget(|| extract::with_shared_budget(|| scan_named_at(name, bytes, archive::Scan { pack, reputation, depth: 0 })))
+        yara::with_budget(|| {
+            extract::with_shared_budget(|| {
+                let mut r = scan_named_at(name, bytes, archive::Scan { pack, reputation, depth: 0 });
+                r.incomplete = yara::spent() || extract::out_of_time();
+                if r.incomplete && !r.allowed && r.verdict.is_none() {
+                    r.findings.push(Finding {
+                        rule: "builtin.scan_incomplete".into(),
+                        family: "unreadable".into(),
+                        severity: Severity::Info,
+                        message_vi: "Genra hết thời gian trước khi kiểm tra xong tệp này. Hãy kiểm tra lại khi máy bớt bận.".into(),
+                        message_en: Some("Genra ran out of time before it finished checking this file. Check it again when the computer is less busy.".into()),
+                        auto_quarantine: false,
+                    });
+                    r.verdict = Some(Severity::Info);
+                }
+                r
+            })
+        })
     })
 }
 
@@ -128,7 +147,7 @@ fn guarded(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Re
             }
         }
         let verdict = findings.iter().map(|f| f.severity).max();
-        Report { sha256, kind: extract::kind(bytes), vba_modules: Vec::new(), findings, verdict, allowed }
+        Report { sha256, kind: extract::kind(bytes), vba_modules: Vec::new(), findings, verdict, allowed, incomplete: false }
     })
 }
 
@@ -143,6 +162,13 @@ fn scan_named_at(name: &str, bytes: &[u8], scan: archive::Scan<'_>) -> Report {
     let mut report = scan_with(bytes, scan.pack, scan.reputation);
     if report.allowed {
         return report;
+    }
+    // Rules read the macros of workbooks inside a plain zip as if they were the zip's own. The archive
+    // check below reports them by file and decides whether the archive may be moved for them.
+    if report.kind == extract::Kind::Zip && !extract::is_office_package(bytes) {
+        for f in report.findings.iter_mut().filter(|f| !f.rule.starts_with("hash.")) {
+            f.auto_quarantine = false;
+        }
     }
     let mut extra = heur::name_findings(name);
     extra.extend(heur::script_findings(name, bytes));
@@ -228,7 +254,7 @@ pub fn scan_with(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputati
         findings.clear();
     }
     let verdict = findings.iter().map(|f| f.severity).max();
-    Report { sha256, kind, vba_modules: facts.vba, findings, verdict, allowed }
+    Report { sha256, kind, vba_modules: facts.vba, findings, verdict, allowed, incomplete: false }
 }
 
 fn matches(rule: &rules::Rule, sha256: &str, vba: &[VbaModule]) -> bool {
@@ -299,6 +325,16 @@ fn builtin(facts: &extract::Facts) -> Vec<Finding> {
                 .into(),
             ),
             auto_quarantine: true,
+        });
+    }
+    if facts.partly {
+        out.push(Finding {
+            rule: "builtin.archive_partly_checked".into(),
+            family: "archive".into(),
+            severity: Severity::Info,
+            message_vi: "Genra chưa xem được hết macro của các tệp Office bên trong tệp nén này (quá nhiều hoặc quá lớn).".into(),
+            message_en: Some("Genra could not check the macros of every Office file inside this archive (too many or too large).".into()),
+            auto_quarantine: false,
         });
     }
     if facts.workbook_encrypted {

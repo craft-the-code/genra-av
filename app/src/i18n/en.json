@@ -371,5 +371,6 @@
   "result.advice.remote_template": "Do not open it while online. Ask the sender first.",
   "result.advice.pdf": "Reading it is fine, but do not click any button or link in it.",
   "result.advice.remote_control": "If someone phoned and asked you to install it, hang up.",
-  "result.advice.other": "If you are not sure who sent this file, do not open it."
+  "result.advice.other": "If you are not sure who sent this file, do not open it.",
+  "trust.changed": "The file has changed since Genra checked it. Check it again first."
 }

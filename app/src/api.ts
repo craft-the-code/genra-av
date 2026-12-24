@@ -192,7 +192,7 @@ export const reportFalsePositive = (sha256: string, ruleId: string | null, note:
   invoke<void>("report_false_positive", { sha256, ruleId, note });
 
 export interface Trusted { sha256: string; name: string; at: number; sure: boolean }
-export const trustFile = (path: string) => invoke<void>("trust_file", { path });
+export const trustFile = (path: string, sha256: string | null) => invoke<void>("trust_file", { path, sha256 });
 export const trustedFiles = () => invoke<Trusted[]>("trusted_files");
 export const untrustFile = (sha256: string) => invoke<Trusted[]>("untrust_file", { sha256 });
 

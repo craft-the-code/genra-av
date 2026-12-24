@@ -112,7 +112,6 @@ const ALWAYS_SIGNED: &[&str] = &[
     "Google Inc.",
     "Adobe Inc.",
     "Adobe Systems Incorporated",
-    "Mozilla Corporation",
     "Zoom Video Communications, Inc.",
     "Telegram FZ-LLC",
     "Valve Corporation",
@@ -524,7 +523,8 @@ fn version_text(version: &[u8], key: &str) -> Option<String> {
 /// Whether the signer is real is not settled here: that takes the system's root certificates.
 fn is_signature(cert: &[u8]) -> bool {
     const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
-    const DIGESTS: &[&[u8]] = &[&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02], &[0x2b, 0x0e, 0x03, 0x02, 0x1a], &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x05]];
+    // MD5 (before 2009) is left out: Windows no longer accepts it either.
+    const DIGESTS: &[&[u8]] = &[&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02], &[0x2b, 0x0e, 0x03, 0x02, 0x1a]];
     u16_at(cert, 6) == Some(2)
         && cert.get(8) == Some(&0x30)
         && cert.get(..64).is_some_and(|h| memchr::memmem::find(h, SIGNED_DATA).is_some())
@@ -557,8 +557,6 @@ fn signature_covers(b: &[u8], checksum_at: usize, cert_entry_at: usize, cert_at:
         || (names(&[0x2b, 0x0e, 0x03, 0x02, 0x1a]) && in_cert(digest::<Sha1>(&parts)))
         || (names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]) && in_cert(digest::<Sha384>(&parts)))
         || (names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]) && in_cert(digest::<Sha512>(&parts)))
-        // MD5 signatures (before 2009) are not checked: said to cover rather than accused.
-        || !names(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02]) && !names(&[0x2b, 0x0e, 0x03, 0x02, 0x1a])
 }
 
 /// NSIS, Inno Setup, InstallShield, WiX burn, 7-Zip and WinRAR self-extractors: legitimate

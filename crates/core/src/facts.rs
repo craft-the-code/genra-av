@@ -287,7 +287,7 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
         pdf: (m == "pdf").then(|| pdf::keys(b)),
         vba: if m == "ole" || m == "zip" { vba_facts(b) } else { None },
-        iso: if m == "iso" { iso::list(b).into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
+        iso: if m == "iso" { iso::list(b).0.into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
         lnk: if m == "lnk" {
             heur::parse_lnk(b).map(|l| LnkFacts {
                 target_ext: l.target.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default(),

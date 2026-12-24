@@ -371,5 +371,6 @@
   "result.advice.remote_template": "Đừng mở khi máy đang có mạng. Hỏi lại người gửi trước.",
   "result.advice.pdf": "Đọc thì được, nhưng đừng bấm vào nút hay đường dẫn nào trong tệp.",
   "result.advice.remote_control": "Nếu ai đó gọi điện nhờ bạn cài, hãy gác máy.",
-  "result.advice.other": "Nếu không chắc người gửi, đừng mở tệp này."
+  "result.advice.other": "Nếu không chắc người gửi, đừng mở tệp này.",
+  "trust.changed": "Tệp đã thay đổi từ lúc Genra kiểm tra. Hãy kiểm tra lại tệp này trước."
 }

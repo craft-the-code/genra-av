@@ -16,6 +16,9 @@ use std::rc::Rc;
 /// A string pool over this many entries, or a table over this many rows, is no real installer's.
 const MAX_STRINGS: usize = 1_000_000;
 const MAX_ROWS: usize = 200_000;
+/// The format allows 31 columns; and no more values than this are kept from one table.
+const MAX_COLUMNS: usize = 32;
+const MAX_CELLS: usize = 1_000_000;
 /// Most bytes read from one table stream, and from one embedded file or cabinet.
 const TABLE_CAP: u64 = 32 * 1024 * 1024;
 const STREAM_CAP: u64 = 100 * 1024 * 1024;
@@ -131,11 +134,13 @@ impl Msi<'_> {
         let text = |t: u16| t & 0x0800 != 0 && t & !0x1000 != 0x0900;
         let width = |t: u16| if text(t) { self.wide } else if t & !0x1000 == 0x0900 || t & 0xff <= 2 { 2 } else { 4 };
         let row: usize = types.iter().map(|&t| width(t)).sum();
-        if row == 0 {
+        if row == 0 || types.len() > MAX_COLUMNS {
             return Vec::new();
         }
         let total = data.len() / row;
-        let n = total.min(MAX_ROWS);
+        let n = total.min(MAX_ROWS).min(MAX_CELLS / types.len());
+        // Most numbers in a table are the same few.
+        let mut numbers: HashMap<i32, Rc<str>> = HashMap::new();
         let mut out = vec![Vec::with_capacity(types.len()); n];
         let mut start = 0;
         for &t in types {
@@ -146,9 +151,9 @@ impl Msi<'_> {
                 values.push(if text(t) {
                     self.strings.get(v as usize).unwrap_or(&self.strings[0]).clone()
                 } else if w == 2 {
-                    Rc::from((v as i32 - 0x8000).to_string())
+                    numbers.entry(v as i32 - 0x8000).or_insert_with_key(|n| Rc::from(n.to_string())).clone()
                 } else {
-                    Rc::from((v ^ 0x8000_0000).cast_signed().to_string())
+                    numbers.entry((v ^ 0x8000_0000).cast_signed()).or_insert_with_key(|n| Rc::from(n.to_string())).clone()
                 });
             }
             start += w * total;
@@ -197,7 +202,8 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
     }
     let fill = |s: &str| {
         let mut out = String::new();
-        let mut rest = s;
+        // What goes in is limited too: "[][][]..." expands to nothing however long it is.
+        let mut rest = clip(s, COMMAND_CAP);
         while let Some((before, after)) = rest.split_once('[') {
             out.push_str(clip(before, COMMAND_CAP));
             let (name, tail) = after.split_once(']').unwrap_or((after, ""));
@@ -216,7 +222,7 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
         let (source, target) = (&r[2], &r[3]);
         let value = || props.get(source).map(|v| clip(v, SCRIPT_CAP).to_string()).unwrap_or_default();
         match kind(r) {
-            2 | 18 | 34 | 50 => out.push(("bat", fill(&format!("{} {target}", if kind(r) == 50 { value() } else { String::new() })))),
+            2 | 18 | 34 | 50 => out.push(("bat", fill(&format!("{} {}", if kind(r) == 50 { value() } else { String::new() }, clip(target, COMMAND_CAP))))),
             37 => out.push(("js", clip(target, SCRIPT_CAP).to_string())),
             38 => out.push(("vbs", clip(target, SCRIPT_CAP).to_string())),
             53 => out.push(("js", value())),
@@ -225,8 +231,8 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
             51 => out.push(("bat", fill(target))),
             _ => {}
         }
-        total += out.last().map_or(0, |(_, t)| t.len());
-        if total >= COMMANDS_CAP {
+        total += source.len().min(COMMAND_CAP) + target.len().min(SCRIPT_CAP);
+        if total >= COMMANDS_CAP || crate::extract::shared_left() == 0 {
             break;
         }
     }
@@ -440,6 +446,17 @@ pub(crate) mod tests {
         let actions = vec![(34, "x", "[Name][Name][Name][Name]"); 3_000];
         let t = std::time::Instant::now();
         assert!(found(&build(&props, &actions, &[], &[])).is_empty());
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn empty_placeholders_and_endless_columns_cost_little() {
+        let t = std::time::Instant::now();
+        let long = "[]".repeat(30_000);
+        found(&build(&[], &vec![(34, "x", long.as_str()); 20_000], &[], &[]));
+        // A table of thousands of columns is no installer's.
+        let b = build(&[("a", "b")], &[], &[], &[]);
+        assert!(open(&b).unwrap().rows("Property", &[0x0502; 5000]).is_empty());
         assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 

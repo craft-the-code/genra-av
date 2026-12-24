@@ -147,15 +147,22 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
     let budget = extract::ZIP_BUDGET as usize;
     match label {
         "zip" => {
-            let Ok(mut z) = extract::ZipReader::open(b, MAX_ENTRIES) else {
-                // Damaged, or built so that readers disagree on what is inside. With a program or
-                // script in it that is a way past scanners; otherwise it is said, not accused.
-                if let Some(n) = extract::zip_names_anyway(b).iter().find(|n| ext_of(n) != "jar" && RUNS_ON_CLICK.contains(&ext_of(n).as_str()) && !extract::has_java(b)) {
+            let mut z = match extract::ZipReader::open(b, MAX_ENTRIES) {
+                Ok(z) => z,
+                Err(e) => {
+                // A half-finished download, or a backup of more files than are looked at: said, not
+                // accused. Entries laid over one another, or a program listed twice, are what makes
+                // two readers see different files, and no zip tool writes them.
+                let names = extract::zip_names_anyway(b);
+                let runs = |n: &&String| ext_of(n) != "jar" && RUNS_ON_CLICK.contains(&ext_of(n).as_str());
+                let twice = names.iter().filter(runs).find(|n| names.iter().filter(|m| m == n).count() > 1);
+                let program = twice.or_else(|| if format!("{e:#}").contains("overlap") { names.iter().find(runs) } else { None });
+                if let Some(n) = program.filter(|_| names.len() < 5_000) {
                     let name = base_of(n);
                     return vec![finding(
                         "builtin.zip_unreadable_program".into(),
-                        format!("Tệp nén này bị hỏng hoặc được sắp đặt để không kiểm tra được, và bên trong có thứ chạy được ({name})."),
-                        format!("The archive is damaged or built so that it cannot be checked, and it holds something that runs ({name})."),
+                        format!("Tệp nén này được sắp đặt để không kiểm tra được, và bên trong có thứ chạy được ({name})."),
+                        format!("The archive is built so that it cannot be checked, and it holds something that runs ({name})."),
                     )];
                 }
                 return vec![Finding {
@@ -166,6 +173,7 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
                         "Genra could not read all of this archive (damaged, or too many files inside), so not everything in it was checked.".into(),
                     )
                 }];
+                }
             };
             r.entries = z.entries.iter().map(|e| Entry { path: e.name.clone(), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect();
             r.partly = z.total() > MAX_ENTRIES;
@@ -241,8 +249,8 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
                 let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
                 if ext_of(name) == "tgz" { format!("{stem}.tar") } else { stem.to_string() }
             });
-            let Some(data) = tar::gunzip(b, PACKED_CAP) else { return vec![partly(label)] };
-            r.partly = data.len() >= PACKED_CAP;
+            let Some((data, whole)) = tar::gunzip(b, PACKED_CAP) else { return vec![partly(label)] };
+            r.partly = !whole;
             r.entries = vec![Entry { path: inner, size: data.len() as u64, encrypted: false, hidden: false }];
             r.entry(0, Some(&data));
         }
@@ -251,7 +259,8 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
             // crafted one lists the same bytes thousands of times, or puts one decoy over all the
             // others: several times its size is read, then names only.
             let mut left = b.len().saturating_mul(4);
-            let files = iso::list(b);
+            let (files, whole) = iso::list(b);
+            r.partly = !whole;
             r.entries = files.iter().map(|e| Entry { path: e.path.clone(), size: e.size as u64, encrypted: false, hidden: e.hidden }).collect();
             for (i, e) in files.iter().enumerate() {
                 let readable = e.size <= STORED_CAP && e.size <= left;
@@ -357,13 +366,18 @@ impl Reader<'_> {
             // A nested archive that was not fully checked leaves this one not fully checked.
             self.partly |= inner.findings.iter().any(|f| f.severity == Severity::Info && f.family == "archive");
             for f in inner.findings.into_iter().filter(|f| f.severity >= Severity::Suspicious) {
+                // An archive is the user's own container: one bad file in a backup must not take the
+                // rest away unasked. Alone in it, it may, on Genra's own rules only: a signature
+                // that would hold back a list match cannot be checked in here.
+                let alone = self.entries.len() == 1 && label != "msi";
+                let move_it = f.auto_quarantine && alone && !f.rule.starts_with("hash.") && !f.rule.starts_with("yara.");
                 found.push(Finding {
                     rule: if f.rule.contains('@') { f.rule } else { format!("{}@{label}", f.rule) },
                     family: f.family,
                     severity: f.severity,
                     message_vi: format!("Trong tệp nén có {name}: {}", f.message_vi),
                     message_en: f.message_en.map(|m| format!("Inside the archive, {name}: {m}")),
-                    auto_quarantine: f.auto_quarantine,
+                    auto_quarantine: move_it,
                 });
             }
             // Kept for the look at all of them together; a lure has a handful of programs.
@@ -573,6 +587,20 @@ mod tests {
         assert!(note("a.zip", &zip_of(&names.iter().map(|n| (n.as_str(), &b""[..])).collect::<Vec<_>>())));
         assert!(note("a.7z", b"7z\xbc\xaf\x27\x1c\x00\x04 damaged and cut short here"));
         assert!(note("a.tar", &t::build(plain)[..514]));
+        let gz = t::gzip(&crate::pe::tests::random(4000, 2));
+        assert!(note("a.gz", &gz[..3000]) && !note("a.gz", &gz));
+        // An image with a second file tree this reader does not know.
+        let mut img = image(&[("A.TXT", b"x", false)], &[]);
+        assert!(!note("a.iso", &img));
+        img[20 * 2048 + 1..20 * 2048 + 6].copy_from_slice(b"NSR02");
+        assert!(note("a.iso", &img));
+        // A file of a type no standard names is unpacked as a file.
+        let mut tar = t::build(&[("a.js", DROPPER)]);
+        tar[156] = b'9';
+        tar[148..156].copy_from_slice(b"        ");
+        let sum: u32 = tar[..512].iter().map(|&c| u32::from(c)).sum();
+        tar[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        assert_eq!(found("a.tar", &tar), ["builtin.script_download_run@tar"]);
         assert!(note("a.zip", &zip_of(&[("b.7z", b"7z\xbc\xaf\x27\x1c\x00\x04 damaged and cut short here")])), "passed up from inside");
     }
 
@@ -595,9 +623,30 @@ mod tests {
         tar[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
         assert_eq!(found("a.tar", &tar), ["builtin.script_download_run@tar"]);
         // Two names that differ only in case, one of them a program.
-        assert_eq!(found("a.zip", &zip_of(&[("a.exe", b"MZ"), ("A.EXE", b"MZ")])), ["builtin.zip_unreadable_program"]);
+        assert_eq!(found("a.zip", &zip_of(&[("a.js", b"x"), ("A.JS", DROPPER)])), ["builtin.script_download_run@zip"]);
+        let many: Vec<String> = (0..extract::MAX_ZIP_ENTRIES + 1).map(|i| format!("{i}.txt")).chain(["KeToan.exe".to_string()]).collect();
+        assert!(found("sao luu.zip", &zip_of(&many.iter().map(|n| (n.as_str(), &b""[..])).collect::<Vec<_>>())).is_empty());
+        let z = zip_of(&[("setup.exe", b"MZ"), ("Readme.txt", b"a"), ("README.txt", b"b")]);
+        assert!(found("a.zip", &z).is_empty() && found("a.zip", &z[..z.len() - 30]).is_empty());
         assert!(found("a.jar", &zip_of(&[("a.class", b"x"), ("A.class", b"x")])).is_empty());
         assert!(found("a.zip", &zip_of(&[("lib.jar", &zip_of(&[("a.class", b"x"), ("A.class", b"x")]))])).is_empty());
+    }
+
+    #[test]
+    fn a_backup_is_not_moved_for_one_bad_file() {
+        let pack = Pack::parse(br#"{"format":1,"version":1,"published":"x","rules":[{"id":"T","family":"T","severity":"malware","message_vi":"m","when":{"vba_module_name_any":["Module1","ThisWorkbook","Kangatang","Sheet1"]}}]}"#).unwrap();
+        let worm = vba_project_bin();
+        let sure = |name: &str, b: &[u8]| {
+            let r = scan_named(name, b, Some(&pack), None);
+            (r.verdict, r.should_quarantine())
+        };
+        assert_eq!(sure("a.xls", &worm), (Some(Severity::Malware), true));
+        let files: &[(&str, &[u8])] = &[("2025/a.xls", &worm), ("2025/so sach.txt", b"data")];
+        let packed: Vec<(&str, &[u8], bool)> = files.iter().map(|&(n, d)| (n, d, false)).collect();
+        for (name, b) in [("sao luu.zip", zip_of(files)), ("sao luu.7z", seven(&packed)), ("sao luu.tgz", t::gzip(&t::build(files)))] {
+            assert_eq!(sure(name, &b), (Some(Severity::Malware), false), "{name}");
+        }
+        assert_eq!(sure("a.zip", &zip_of(&files[..1])), (Some(Severity::Malware), true), "nothing else in it");
     }
 
     #[test]

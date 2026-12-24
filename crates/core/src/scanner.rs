@@ -179,18 +179,23 @@ fn record(ctx: &mut Context, job: Job, report: Option<Report>, summary: &mut Sum
         return;
     };
     summary.files_read += 1;
-    ctx.cache.entries.insert(
-        job.key,
-        Entry {
-            size: job.size,
-            mtime_secs: job.mtime_secs,
-            mtime_nanos: job.mtime_nanos,
-            verdict: report.verdict,
-            sha256: report.sha256.clone(),
-            rules: ctx.rules_fp.clone(),
-            hashes: ctx.hashes_fp.clone(),
-        },
-    );
+    if report.incomplete {
+        // Not remembered as clean: the next scan tries again.
+        ctx.cache.entries.remove(&job.key);
+    } else {
+        ctx.cache.entries.insert(
+            job.key,
+            Entry {
+                size: job.size,
+                mtime_secs: job.mtime_secs,
+                mtime_nanos: job.mtime_nanos,
+                verdict: report.verdict,
+                sha256: report.sha256.clone(),
+                rules: ctx.rules_fp.clone(),
+                hashes: ctx.hashes_fp.clone(),
+            },
+        );
+    }
     if report.verdict.is_some_and(|v| v >= Severity::Suspicious) {
         summary.hits.push(Hit { path: job.path, report });
     }

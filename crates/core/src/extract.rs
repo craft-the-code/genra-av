@@ -48,6 +48,8 @@ pub struct Facts {
     /// Templates a document loads from outside itself when opened (remote template injection):
     /// the target, an http(s), UNC or file address.
     pub remote_templates: Vec<String>,
+    /// A plain archive too large or too deep to look for macros in to the end.
+    pub partly: bool,
 }
 
 pub(crate) const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -131,11 +133,6 @@ pub struct ZipReader<'a> {
     budget: Budget,
 }
 
-/// A Java archive: compiled classes, whose names often differ only in case.
-pub fn has_java(b: &[u8]) -> bool {
-    memchr::memmem::find(b, b"META-INF/MANIFEST.MF").is_some() || memchr::memmem::find(b, b".class").is_some()
-}
-
 /// Names in the directory of a zip that cannot be opened, read one record at a time.
 pub fn zip_names_anyway(b: &[u8]) -> Vec<String> {
     memchr::memmem::find_iter(b, b"PK\x01\x02")
@@ -155,7 +152,7 @@ impl ZipReader<'_> {
 
     /// Lists the first `max` files.
     pub fn open(bytes: &[u8], max: usize) -> Result<ZipReader<'_>> {
-        let mut zip = open_zip(bytes)?;
+        let mut zip = open_zip_as(bytes, false)?;
         let (mut entries, mut at) = (Vec::new(), Vec::new());
         for i in 0..zip.len().min(max) {
             let f = zip.by_index_raw(i)?;
@@ -220,6 +217,7 @@ const SHARED_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const SHARED_ENTRIES: u32 = 20_000;
 
 thread_local! {
+    static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(SHARED_ENTRIES) };
     static SHARED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -234,16 +232,30 @@ pub(crate) fn with_shared_budget<T>(f: impl FnOnce() -> T) -> T {
     impl Drop for Reset {
         fn drop(&mut self) {
             SHARED.set(None);
+            STARTED.set(None);
         }
     }
     SHARED.set(Some(SHARED_BUDGET));
     ENTRIES.set(SHARED_ENTRIES);
+    STARTED.set(Some(std::time::Instant::now()));
     let _reset = Reset;
     f()
 }
 
+/// Longest one file, everything inside it included, may keep a scan busy. Ordinary files take
+/// milliseconds; this ends work on a crafted one that every other limit let through.
+const FILE_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The file being scanned has used up its time: what is left of it is not looked at.
+pub(crate) fn out_of_time() -> bool {
+    STARTED.get().is_some_and(|t| t.elapsed() >= FILE_TIME)
+}
+
 /// What is left of the shared budget (no limit outside a scan).
 pub(crate) fn shared_left() -> u64 {
+    if out_of_time() {
+        return 0;
+    }
     SHARED.get().unwrap_or(u64::MAX)
 }
 
@@ -276,7 +288,8 @@ impl Budget {
         let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
         let limit = cap.min(self.left).min(shared_left());
         ensure!(f.size() <= limit, "{name}: {} bytes is over the {limit}-byte budget", f.size());
-        let mut buf = Vec::with_capacity(f.size() as usize);
+        // The size is the archive's claim: room is made as the bytes arrive.
+        let mut buf = Vec::with_capacity(f.size().min(1024 * 1024) as usize);
         let read = f.take(limit + 1).read_to_end(&mut buf);
         // Charged whether or not the read succeeds: a member that lies about its size and fails
         // part way must still cost what it made us decompress, or a package of many such members
@@ -313,6 +326,12 @@ impl Budget {
 /// [`MAX_ZIP_ENTRIES`] entries, no two entries with the same part name (case-insensitive) or
 /// hidden behind the same name, and no two entries sharing bytes (overlapping-entry zip bombs).
 pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
+    open_zip_as(bytes, true)
+}
+
+/// [`open_zip`]; with `office` false, names that differ only in case are two files, as they are on
+/// Linux and in Java archives. Office would pick one of them, so there they are refused.
+fn open_zip_as(bytes: &[u8], office: bool) -> Result<ZipArchive<Cursor<&[u8]>>> {
     // Every central directory entry starts with this signature, so this bounds the entry count
     // before the zip crate allocates anything per entry.
     let signatures = memchr::memmem::find_iter(bytes, b"PK\x01\x02").count();
@@ -329,7 +348,7 @@ pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
         let f = ar.by_index_raw(i)?;
         // Every name must decode: the readers below look entries up by name.
         let name = f.name().context("zip entry name cannot be read")?.into_owned();
-        ensure!(seen.insert(opc::part_name(&name)), "zip has two entries named {name}");
+        ensure!(!office || seen.insert(opc::part_name(&name)), "zip has two entries named {name}");
         let start = f.data_start().context("zip entry has no data offset")?;
         let end = start.checked_add(f.compressed_size()).context("zip entry size overflows")?;
         ensure!(end <= bytes.len() as u64, "zip entry {name} runs past the end of the file");
@@ -430,12 +449,15 @@ fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Re
         if !(claimed || is_ole || is_zip) {
             continue;
         }
+        // Office opens an Office package or a VBA project. In a plain archive (a backup with years of
+        // .xls files) running out of room says nothing about macros.
+        let unread = |f: &mut Facts| if types.is_some() || claimed { f.vba_unreadable = true } else { f.partly = true };
         if depth >= MAX_NESTING {
-            f.vba_unreadable = true;
+            unread(f);
             continue;
         }
         let Ok(inner) = budget.read(&mut ar, i, u64::MAX) else {
-            f.vba_unreadable = true;
+            unread(f);
             continue;
         };
         if is_ole {
@@ -770,12 +792,17 @@ pub(crate) mod tests {
         // A deflated member that expands past the budget: reported, never read to the end.
         let mut ole = OLE_MAGIC.to_vec();
         ole.extend_from_slice(&vec![0u8; 3 * 1024 * 1024]);
-        let z = zip_of(&[("xl/a.bin", &ole)]);
+        let types: &[u8] = br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#;
+        let z = zip_of(&[("[Content_Types].xml", types), ("xl/a.bin", &ole)]);
         assert!(z.len() < 64 * 1024, "fixture must be small on disk");
-        let mut f = Facts::default();
-        let mut b = Budget::new(1024 * 1024);
-        zip_vba(&z, &mut f, &mut b, 0).unwrap();
-        assert!(f.vba_unreadable);
+        let read = |z: &[u8]| {
+            let mut f = Facts::default();
+            zip_vba(z, &mut f, &mut Budget::new(1024 * 1024), 0).unwrap();
+            (f.vba_unreadable, f.partly)
+        };
+        assert_eq!(read(&z), (true, false));
+        // A backup of old workbooks: not looked at to the end, which accuses nobody.
+        assert_eq!(read(&zip_of(&[("2019/thu chi.xls", &ole)])), (false, true));
     }
 
     #[test]

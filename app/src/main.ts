@@ -716,7 +716,7 @@ function safeResult(r: ScanResult): string {
   else checked.push(rep.vba_modules.length ? t("result.safe.macro_quiet") : t("result.safe.no_macro"));
   checked.push(t("result.safe.no_match", { version: state.rules?.version ?? "" }));
   // "Safe" must not hide what could not be looked at (a locked archive, a damaged one).
-  const notes = rep.findings.filter((f) => f.severity === "info" && f.family === "archive").map((f) => tr(f.message_vi, f.message_en));
+  const notes = rep.findings.filter((f) => f.severity === "info" && (f.family === "archive" || f.family === "unreadable")).map((f) => tr(f.message_vi, f.message_en));
   return `<section class="card hero result" aria-labelledby="res-title">
     ${icon("ok")}
     <div class="result-body">
@@ -1749,7 +1749,8 @@ async function startQuick(scope: ScanScope = "quick") {
 /** "Đừng báo tệp này nữa": Genra leaves this exact content alone; a changed file is checked again. */
 async function trust(path: string) {
   try {
-    await api.trustFile(path);
+    const shown = state.scan.status === "done" && state.scan.result.path === path ? state.scan.result.report.sha256 : null;
+    await api.trustFile(path, shown);
     state.trusted = await api.trustedFiles();
     state.guardHits = state.guardHits.filter((h) => h.path !== path);
     state.quick.handled.add(path);
@@ -1759,7 +1760,7 @@ async function trust(path: string) {
       state.act = { s: "idle" };
     }
   } catch (e) {
-    state.notice = { tone: "warn", text: String(e) === "malware" ? t("trust.malware") : t("trust.failed", { detail: String(e) }) };
+    state.notice = { tone: "warn", text: String(e) === "malware" ? t("trust.malware") : String(e) === "changed" ? t("trust.changed") : t("trust.failed", { detail: String(e) }) };
   }
   render();
 }

@@ -63,9 +63,12 @@ fn name(raw: &[u8], joliet: bool) -> String {
     s.strip_suffix('.').map(str::to_string).unwrap_or(s)
 }
 
-pub fn list(b: &[u8]) -> Vec<Entry> {
+/// The files, and whether that is all of them. An image can carry a second file tree in the UDF
+/// format, which Windows prefers and this reader does not know: never "all" then.
+pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
     let mut out = Vec::new();
-    let Some((extent, len, joliet)) = root(b) else { return out };
+    let udf = (16..64).any(|s| matches!(b.get(s * SECTOR + 1..s * SECTOR + 6), Some(b"NSR02" | b"NSR03")));
+    let Some((extent, len, joliet)) = root(b) else { return (out, false) };
     let mut stack = vec![(extent, len, String::new(), 0usize)];
     let mut seen = std::collections::HashSet::new();
     let mut records = 0usize;
@@ -106,7 +109,8 @@ pub fn list(b: &[u8]) -> Vec<Entry> {
             }
         }
     }
-    out
+    let whole = !udf && out.len() < MAX_ENTRIES && records < MAX_RECORDS;
+    (out, whole)
 }
 
 #[cfg(test)]
@@ -167,7 +171,7 @@ pub(crate) mod tests {
     fn lists_files_folders_and_hidden_flags() {
         let b = image(&[("INVOICE.LNK", b"L\0\0\0", false), ("PAYLOAD.DLL", b"MZ..", true)], &[("README.TXT", b"hello")]);
         assert!(is_iso(&b));
-        let l = list(&b);
+        let l = list(&b).0;
         let names: Vec<(&str, bool)> = l.iter().map(|e| (e.path.as_str(), e.hidden)).collect();
         assert_eq!(names, [("INVOICE.LNK", false), ("PAYLOAD.DLL", true), ("DOCS/README.TXT", false)]);
         let readme = &l[2];
@@ -191,7 +195,7 @@ pub(crate) mod tests {
             }
         }
         let t = std::time::Instant::now();
-        assert!(list(&b).is_empty());
+        assert!(list(&b).0.is_empty());
         assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 
@@ -199,13 +203,13 @@ pub(crate) mod tests {
     fn broken_images_list_what_they_can() {
         let good = image(&[("A.EXE", b"MZ", false)], &[]);
         for cut in (0..good.len()).step_by(97) {
-            let _ = list(&good[..cut]);
+            let _ = list(&good[..cut]).0;
         }
         for i in (16 * SECTOR..good.len()).step_by(13) {
             let mut b = good.clone();
             b[i] ^= 0xA5;
-            let _ = list(&b);
+            let _ = list(&b).0;
         }
-        assert!(list(b"not an image").is_empty());
+        assert!(list(b"not an image").0.is_empty());
     }
 }
