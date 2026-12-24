@@ -1,0 +1,36 @@
+# Fuzzes every reader of untrusted files for a while each week (docs/testing/fuzzing.md). A crash fails
+# the job and is kept as an artifact, to be minimised and added to fuzz/regressions/.
+name: fuzz
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 2 * * 6"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [scan, office, ovba, pe, lnk, iso, pdf, rar, rtf, sevenz, cabinet, tar, msi]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly install cargo-fuzz --locked
+      - name: Ten minutes from the seeds
+        working-directory: fuzz
+        run: |
+          mkdir -p "corpus/${{ matrix.target }}"
+          cargo +nightly fuzz run "${{ matrix.target }}" "corpus/${{ matrix.target }}" "seeds/${{ matrix.target }}" -- -max_total_time=600 -rss_limit_mb=2048 -timeout=15
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts
