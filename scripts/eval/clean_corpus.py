@@ -252,7 +252,8 @@ def git_blob(data: bytes) -> str:
 
 
 def download(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    # Paths in source repositories have spaces; what is already escaped stays as it is.
+    req = urllib.request.Request(urllib.parse.quote(url, safe=":/?&=%#+,;@~!$()*"), headers={"User-Agent": AGENT})
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
@@ -283,7 +284,7 @@ def unpack(path: str) -> None:
                         shutil.copyfileobj(src, out)
         elif path.lower().endswith(".7z") and shutil.which("7z"):
             subprocess.run(["7z", "x", "-y", f"-o{dest}", path], capture_output=True, timeout=600)
-    except (zipfile.BadZipFile, OSError, subprocess.SubprocessError) as e:
+    except Exception as e:  # noqa: BLE001 - locked, damaged and odd archives are in the corpus on purpose
         print(f"could not unpack {path}: {e}", file=sys.stderr)
 
 
