@@ -191,6 +191,11 @@ export const setSendHashes = (on: boolean) => invoke<Settings>("set_send_hashes"
 export const reportFalsePositive = (sha256: string, ruleId: string | null, note: string | null) =>
   invoke<void>("report_false_positive", { sha256, ruleId, note });
 
+export interface Trusted { sha256: string; name: string; at: number; sure: boolean }
+export const trustFile = (path: string, sha256: string | null) => invoke<void>("trust_file", { path, sha256 });
+export const trustedFiles = () => invoke<Trusted[]>("trusted_files");
+export const untrustFile = (sha256: string) => invoke<Trusted[]>("untrust_file", { sha256 });
+
 export const onProgress = (f: (p: Progress) => void): Promise<UnlistenFn> => listen<Progress>("quick-progress", (e) => f(e.payload));
 export const onQuickDone = (f: (r: QuickResult) => void): Promise<UnlistenFn> => listen<QuickResult>("quick-done", (e) => f(e.payload));
 export const onRepairProgress = (f: (p: RepairProgress) => void): Promise<UnlistenFn> =>

@@ -1,0 +1,322 @@
+{
+ "date": "2026-12-22",
+ "run": "https://github.com/craft-the-code/genra-av/actions/runs/51006825199",
+ "pack_published": "2026-12-22T00:47:05Z",
+ "engine_committed": "",
+ "clean_pinned": 0,
+ "total": {
+  "n": 400,
+  "scanned": 400,
+  "any": 339,
+  "no_hash": 106,
+  "yara": 1,
+  "malware": 69,
+  "defender": 0,
+  "fresh": 21,
+  "fresh_caught": 1,
+  "unseen": 0,
+  "unseen_no_hash": 0
+ },
+ "by_type": {
+  "exe": {
+   "n": 20,
+   "scanned": 20,
+   "any": 3,
+   "no_hash": 1,
+   "yara": 1,
+   "malware": 0,
+   "defender": 0,
+   "fresh": 18,
+   "fresh_caught": 1,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "dll": {
+   "n": 20,
+   "scanned": 20,
+   "any": 19,
+   "no_hash": 0,
+   "yara": 0,
+   "malware": 0,
+   "defender": 0,
+   "fresh": 1,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "doc": {
+   "n": 20,
+   "scanned": 20,
+   "any": 17,
+   "no_hash": 17,
+   "yara": 0,
+   "malware": 0,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "xls": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 1,
+   "yara": 0,
+   "malware": 12,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "docm": {
+   "n": 20,
+   "scanned": 20,
+   "any": 15,
+   "no_hash": 15,
+   "yara": 0,
+   "malware": 7,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "xlsm": {
+   "n": 20,
+   "scanned": 20,
+   "any": 16,
+   "no_hash": 13,
+   "yara": 0,
+   "malware": 5,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "docx": {
+   "n": 20,
+   "scanned": 20,
+   "any": 9,
+   "no_hash": 1,
+   "yara": 0,
+   "malware": 4,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "xlsx": {
+   "n": 20,
+   "scanned": 20,
+   "any": 19,
+   "no_hash": 5,
+   "yara": 0,
+   "malware": 4,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "js": {
+   "n": 20,
+   "scanned": 20,
+   "any": 18,
+   "no_hash": 7,
+   "yara": 0,
+   "malware": 0,
+   "defender": 0,
+   "fresh": 1,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "vbs": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 5,
+   "yara": 0,
+   "malware": 7,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "hta": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 10,
+   "yara": 0,
+   "malware": 2,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "ps1": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 6,
+   "yara": 0,
+   "malware": 2,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "bat": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 8,
+   "yara": 0,
+   "malware": 2,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "lnk": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 14,
+   "yara": 0,
+   "malware": 1,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "zip": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 1,
+   "yara": 0,
+   "malware": 1,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "rar": {
+   "n": 20,
+   "scanned": 20,
+   "any": 20,
+   "no_hash": 0,
+   "yara": 0,
+   "malware": 12,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "7z": {
+   "n": 20,
+   "scanned": 20,
+   "any": 19,
+   "no_hash": 0,
+   "yara": 0,
+   "malware": 6,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "iso": {
+   "n": 20,
+   "scanned": 20,
+   "any": 19,
+   "no_hash": 0,
+   "yara": 0,
+   "malware": 1,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "msi": {
+   "n": 20,
+   "scanned": 20,
+   "any": 19,
+   "no_hash": 2,
+   "yara": 0,
+   "malware": 3,
+   "defender": 0,
+   "fresh": 1,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  },
+  "pdf": {
+   "n": 20,
+   "scanned": 20,
+   "any": 6,
+   "no_hash": 0,
+   "yara": 0,
+   "malware": 0,
+   "defender": 0,
+   "fresh": 0,
+   "fresh_caught": 0,
+   "unseen": 0,
+   "unseen_no_hash": 0
+  }
+ },
+ "clean": 24910,
+ "false_positives": 0,
+ "clean_kinds": {
+  "documents": {
+   "n": 220,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "installers": {
+   "n": 11,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "libraries": {
+   "n": 8629,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "other": {
+   "n": 13266,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "programs": {
+   "n": 1624,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "scripts": {
+   "n": 994,
+   "pinned": 0,
+   "flagged": 0
+  },
+  "shortcuts": {
+   "n": 166,
+   "pinned": 0,
+   "flagged": 0
+  }
+ },
+ "false_positive_rules": {}
+}

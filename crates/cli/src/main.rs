@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use genra_av_core::quarantine::Quarantine;
 use genra_av_core::reputation::{HashList, Reputation};
 use genra_av_core::rules::{verifying_key_from_hex, Pack, PackState, Severity};
-use genra_av_core::{scanner, targets};
+use genra_av_core::{large, scanner, targets};
 use std::path::{Path, PathBuf};
 
 /// Files above this are skipped: Office documents worth scanning are far smaller.
@@ -47,6 +47,9 @@ enum Cmd {
     /// Structural facts about files, one JSON line each, for rule work on samples that stay on a CI
     /// runner: sections, entropy, imports, archive entry names, script flags. Never content.
     Facts { paths: Vec<PathBuf> },
+    /// What a Windows installer (.msi) runs while installing, and which of it Genra flags: for looking
+    /// into a false positive. Prints content, unlike `facts`: not for samples on a CI runner.
+    Explain { paths: Vec<PathBuf> },
     /// Scan the places threats arrive: Downloads, Desktop, Documents, Zalo received files,
     /// Excel startup folders and removable drives. Remembers clean files between runs.
     QuickScan {
@@ -167,6 +170,22 @@ fn run() -> Result<bool> {
                     let Ok(bytes) = std::fs::read(entry.path()) else { continue };
                     let name = entry.file_name().to_string_lossy();
                     println!("{}", serde_json::to_string(&genra_av_core::facts::facts(&name, &bytes))?);
+                }
+            }
+            Ok(false)
+        }
+        Cmd::Explain { paths } => {
+            for path in &paths {
+                let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                let Some(runs) = genra_av_core::msi::what_it_runs(&bytes) else {
+                    println!("{}: not a Windows installer", path.display());
+                    continue;
+                };
+                println!("{}: {} commands", path.display(), runs.len());
+                for (kind, text) in runs {
+                    let flagged = genra_av_core::msi::flags(kind, &text);
+                    let mark = if flagged { "FLAGGED" } else { "       " };
+                    println!("  {mark} [{kind}] {}", text.chars().take(1500).collect::<String>().replace(['\r', '\n'], " "));
                 }
             }
             Ok(false)
@@ -418,6 +437,16 @@ fn describe(pack: Option<&Pack>, rep: &Reputation) {
 fn scan_one(path: &Path, pack: Option<&Pack>, rep: Option<&Reputation>, json: bool, defender: bool) -> bool {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if size > MAX_FILE {
+        if let Some(report) = large::worth_a_look(path, size).then(|| large::scan(path, pack, rep)).flatten() {
+            if json {
+                let mut v = serde_json::to_value(&report).unwrap_or_default();
+                v["path"] = serde_json::Value::String(path.display().to_string());
+                println!("{v}");
+            } else {
+                print_report(path, &report);
+            }
+            return true;
+        }
         if !json {
             println!("SKIP  {} (over {} MB)", path.display(), MAX_FILE / 1024 / 1024);
         }

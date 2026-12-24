@@ -13,6 +13,7 @@ mod repair;
 mod settings;
 mod shell;
 mod tray;
+mod trusted;
 mod util;
 
 use allow::Allow;
@@ -31,7 +32,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 /// Files above this are not read: Office documents worth scanning are far smaller (same cap as the CLI).
-const MAX_FILE: u64 = 200 * 1024 * 1024;
 const REPORT_URL: &str = "https://genra-api.craftthecode.dev/v1/report";
 const MAX_NOTE: usize = 2000;
 
@@ -193,11 +193,8 @@ async fn scan_file(app: AppHandle, path: String) -> Result<ScanResult, String> {
         if !meta.is_file() {
             return Err("not_a_file".into());
         }
-        if meta.len() > MAX_FILE {
-            return Err("too_large".into());
-        }
-        let bytes = std::fs::read(&p).map_err(|e| format!("read: {e}"))?;
-        let mut report = quick::checked(genra_av_core::scan_named(&util::file_name(&p), &bytes, Some(&rules.pack), Some(&rules.reputation)), &p, &rules);
+        let report = quick::scan_path(&p, meta.len(), &rules)?;
+        let mut report = quick::checked(report, &p, &rules);
         a.state::<AppState>().look_up(&mut report);
         Ok(ScanResult { name: util::file_name(&p), path, size: meta.len(), hash_only: quick::hash_only(&report), report })
     })
@@ -408,7 +405,7 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
     let p = st.allowed(&path).map_err(|e| failure("not_allowed", e))?;
     let rules = st.rules();
     let data = st.data.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p))
+    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
         .await
         .map_err(|e| failure("other", e))??;
     let name = record_quarantine(&st, &item);
@@ -446,7 +443,15 @@ async fn undo(app: AppHandle, undo: Undo) -> Result<Vec<String>, repair::Failure
     let a = app.clone();
     let restored = tauri::async_runtime::spawn_blocking(move || match &u {
         Undo::Group { id } => a.state::<AppState>().machine.undo_group(id).map(|(_, back)| back).map_err(|e| failure("undo", e)),
-        Undo::Quarantine { id } => repair::quarantine(&data).and_then(|q| q.restore(id)).map(|p| vec![p]).map_err(|e| failure("restore", format!("{e:#}"))),
+        Undo::Quarantine { id } => repair::quarantine(&data)
+            .and_then(|q| {
+                // Noted before the file is back: the folder guard sees it within seconds.
+                if let Some(i) = q.list()?.into_iter().find(|i| i.id == *id) {
+                    trusted::taken_back(&i.original_path, &i.sha256);
+                }
+                q.restore(id)
+            })
+            .map(|p| vec![p]).map_err(|e| failure("restore", format!("{e:#}"))),
     })
     .await
     .map_err(|e| failure("other", e))??;
@@ -1004,6 +1009,43 @@ async fn report_false_positive(st: State<'_, AppState>, sha256: String, rule_id:
     post_report(&st.data, "false_positive", &sha256, rule_id, note).await
 }
 
+/// "Đừng báo tệp này nữa": the file's content as it is now is left alone from here on.
+#[tauri::command]
+async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let p = st.allowed(&path)?;
+    let rules = st.rules();
+    tauri::async_runtime::spawn_blocking(move || {
+        let size = std::fs::metadata(&p).map_err(|e| format!("read: {e}"))?.len();
+        // Judged without the trust list: a file already on it must not look harmless here.
+        let mut report = quick::scan_path(&p, size, &rules)?;
+        genra_av_machine::rails::signed_file_rail(&mut report, &p);
+        // What is trusted is what the user was shown, or what was just taken back; not whatever a
+        // running program has put there since.
+        let shown = sha256.is_some_and(|s| s.eq_ignore_ascii_case(&report.sha256)) || trusted::was_taken_back(&p, &report.sha256);
+        if !shown {
+            return Err("changed".into());
+        }
+        if !trusted::may_trust(&p, &report) {
+            return Err("malware".into());
+        }
+        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn trusted_files() -> Vec<trusted::Trusted> {
+    trusted::list()
+}
+
+#[tauri::command]
+fn untrust_file(sha256: String) -> Result<Vec<trusted::Trusted>, String> {
+    trusted::remove(&sha256).map_err(|e| format!("{e:#}"))?;
+    Ok(trusted::list())
+}
+
 /// One update attempt: on success swap the loaded rules; always record the outcome.
 async fn update_once(app: &AppHandle) {
     let st = app.state::<AppState>();
@@ -1134,6 +1176,7 @@ pub fn run() {
                 let _ = j.purge_expired();
             }
             let settings = Settings::load(&data);
+            trusted::load(&data);
             let state = AppState {
                 rules: RwLock::new(Arc::new(packs::load(&data))),
                 status: Mutex::new(packs::read_status(&data)),
@@ -1236,7 +1279,10 @@ pub fn run() {
             set_autostart,
             online_lookup,
             set_online_lookup,
-            report_false_positive
+            report_false_positive,
+            trust_file,
+            trusted_files,
+            untrust_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building Genra AV")

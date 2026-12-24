@@ -5,18 +5,39 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 
 ## [Unreleased]
 
+## [0.5.0] - not released yet
+
 ### Added
+- Windows programs judged by their shape (detection stream). Suspicious, whoever made them: a
+  signature that belongs to another file or a program changed after signing, and a program padded
+  with tens of megabytes of nothing. Suspicious when unsigned: a program that claims a publisher who
+  always signs (Google, Adobe, Zoom, VNG...), one named like paperwork, code scrambled with
+  ConfuserEx, a protector (VMProtect, Themida...) with no maker named, a small wrapper around another
+  program, code injection with no maker named, and a file that is mostly encrypted data nothing
+  explains. UPX, Go, PyInstaller, AutoIt and installers are left alone.
 - Documents that run code without macros (detection stream, #48): an RTF reader for embedded
   objects (`.rtf`, and `.doc` files that are really RTF), the RTF and OLE parts of `.docx`/`.xlsx`
   files, and the objects in Office 97-2003 files. Suspicious: an Equation Editor object that holds
   no well-formed equation (CVE-2017-11882), an object that loads from a web address (OLE2Link,
   CVE-2017-0199), an embedded program, an object that refreshes itself on open. Real equations and
   links to files on the computer or an office server are left alone.
+- Archives: 7z, cabinet (.cab), tar and gzip are unpacked and scanned like zip files, and an archive
+  inside an archive is opened four levels deep (two before), all on the existing byte budget plus a
+  cap of 20,000 entries. Entries are unpacked one at a time, so memory stays at the largest one.
+- Windows installers (.msi): the tables that say what runs during the installation, the programs it
+  uses, and every installed file in its cabinets under its real name. Suspicious: a command or
+  script that fetches and runs code or hides it, and an unattended remote-control agent
+  (ScreenConnect Client, Atera, Action1...; also as an .exe, signed or not), since whoever built the
+  package can then control the computer without asking. TeamViewer, AnyDesk and UltraViewer are not
+  flagged. Installers are no longer mistaken for Office files with unreadable macros.
 - RAR archives (4 and 5) and disk images (.iso, .img). File names are listed; what is stored without
-  compression is scanned like a zip's entries. Suspicious: a program named like paperwork (an
-  invoice, a waybill; also in zip files), a locked RAR holding a program, an archive or image that
-  holds nothing but a script or shortcut, and a disk image with a shortcut beside a hidden program.
-  Compressed RAR entries are judged by name only (RAR's decoder is not open source); 7z is not read.
+  compression is scanned like a zip's entries. Compressed RAR entries are judged by name only (RAR's
+  decoder is not open source).
+- What entries say together. Suspicious: a program named like paperwork, a locked archive holding a
+  program, an archive or image that holds nothing but a script or shortcut, something to click beside
+  a hidden program or library, a program in a folder named like Windows' own system folders, and a
+  signed program next to an unsigned library it loads when the library poses as a Windows one or the
+  program was renamed.
 - PDF actions, counted like pdfid with `#xx` names decoded and compressed object streams opened.
   Suspicious: Launch of a program, JavaScript that runs on open with no form to serve (printing
   alone is fine), an attached program or script, and disguised action names.
@@ -27,6 +48,15 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   encoded PowerShell commands or fetching code with certutil or mshta. Everyday admin forms of the
   same commands (a hidden scheduled script, an exclusion for one program's folder, asking for
   administrator rights through mshta) are left alone.
+- More script and shortcut shapes, from the recorded facts of what 22/12 missed. Suspicious: a script
+  that is nearly all encoded data or has a program pasted behind it, VBScript spelled out in
+  character codes, one line of tens of thousands of characters, a script that writes a file it
+  carries and starts it, a script that starts PowerShell with fetched or hidden code, a batch file
+  spelled letter by letter, instructions read from a blockchain contract, and shortcuts that start
+  the command processor through another program, open a library from another computer, or name their
+  target only in the environment block.
+- PDF: a document of one to three pages that links straight to a program, or to a bare IP address.
+- Macros that reach Windows through management objects or direct calls, not only through `Shell`.
 - Hash feeds (ADR 0004, 1b): URLhaus payloads with a named family and ThreatFox SHA-256 IOCs at
   confidence 75 or more join the untrusted ("Đáng ngờ") hash list on each rule-pack run
   (`scripts/abusech_feeds.py`, optional per feed). The trusted list is still graded from MalwareBazaar only.
@@ -37,7 +67,35 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
+- "Đừng báo tệp này nữa" on a suspicious file, and after taking a file back from quarantine: Genra
+  leaves that exact content alone from then on, and checks it again if it changes. The list stays on
+  the computer and is shown in Cài đặt. A file rated malware can only be trusted after it was
+  quarantined and taken back; the folder guard leaves a file just taken back where it is, and says so.
+  A trusted file that is later found to be malware is reported again.
+- Advice for the kind of file at hand (a program, a shortcut, an archive, a remote-control tool)
+  instead of macro advice for everything, names for every kind of finding in both languages, and a
+  note on "An toàn" when part of an archive could not be looked at (too large, too many files, too
+  deep, damaged, or a compressed RAR entry, which is judged by name only).
+
+### Changed
+- Scans use several threads (half the processors, four at most), so a folder is read about three times
+  faster on a computer with eight or more; findings keep their order, "Dừng" now stops between files
+  instead of between folders, and files over 16 MB are read one at a time so memory does not grow.
+  Pictures, fonts and compiled Java inside zip files are only looked at by their first bytes.
+- An archive or disk image is never moved without asking because of a file inside it, whoever found it
+  (a rule, a hash list, YARA or Windows Defender): a backup must not disappear for one old workbook.
+- One file, everything inside it included, takes at most a minute; a result cut short is said and tried
+  again at the next scan.
+- Programs over the size limit are no longer skipped unseen: one that is mostly padding is read
+  without it and reported. Large installers are still "not checked".
+- The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
+  Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 645 Windows scripts, and
+  archives in odd formats. The detection report lists clean files by kind and false positives by rule.
+
 ### Fixed
+- False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to
+  talk to Windows Script Host), modules named like `iterator.zip.js`, scripts that install software
+  from its maker's own site, and Java archives called "macros that cannot be read".
 - A mounted macOS disk image (a `.dmg`, often an installer) no longer counts as a USB drive for the
   folder guard and the quick scan: `diskutil` reports it as external and removable, `Protocol: Disk Image` now rules it out.
 - Uninstalling removes what Genra wrote for the user: the MSI now removes the Explorer entry

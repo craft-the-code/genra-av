@@ -3,7 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    for e in genra_av_core::iso::list(data) {
+    for e in genra_av_core::iso::list(data).0 {
         let _ = &data[e.offset..e.offset + e.size];
     }
 });

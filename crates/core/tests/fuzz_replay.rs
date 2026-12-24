@@ -4,14 +4,16 @@
 
 use std::path::{Path, PathBuf};
 
-const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso"];
+const NAMES: &[&str] = &["a.docm", "a.xls", "a.zip", "a.js", "a.vbs", "a.ps1", "a.hta", "a.lnk", "a.url", "a.exe", "a.pdf", "a.bin", "a.iso", "a.7z", "a.cab", "a.tar", "a.tar.gz"];
 
 fn run(target: &str, data: &[u8]) {
     match target {
         "scan" => {
             let Some((&pick, rest)) = data.split_first() else { return };
             let name = NAMES[pick as usize % NAMES.len()];
-            let _ = genra_av_core::scan_named(name, rest, None, None);
+            // A panic inside is caught and reported as a finding: here it is a failure.
+            let r = genra_av_core::scan_named(name, rest, None, None);
+            assert!(r.findings.iter().all(|f| f.rule != "builtin.scan_failed"));
             let _ = genra_av_core::facts::facts(name, rest);
         }
         "office" => {
@@ -20,6 +22,7 @@ fn run(target: &str, data: &[u8]) {
         }
         "pe" => {
             let _ = genra_av_core::pe::parse(data);
+            let _ = genra_av_core::programs::findings("Hoa don.exe", data);
         }
         "ovba" => {
             if let Ok(dir) = genra_av_core::ovba::decompress(data) {
@@ -32,7 +35,7 @@ fn run(target: &str, data: &[u8]) {
             let _ = genra_av_core::heur::lnk_findings(data);
         }
         "iso" => {
-            for e in genra_av_core::iso::list(data) {
+            for e in genra_av_core::iso::list(data).0 {
                 let _ = &data[e.offset..e.offset + e.size];
             }
         }
@@ -43,6 +46,20 @@ fn run(target: &str, data: &[u8]) {
             for (at, n) in genra_av_core::rar::list(data).entries.into_iter().filter_map(|e| e.stored) {
                 let _ = &data[at..at + n];
             }
+        }
+        "sevenz" => genra_av_core::sevenz::read(data, &genra_av_core::sevenz::list(data, 1000), 1 << 20, 1 << 22, |_, _| true),
+        "cabinet" => genra_av_core::cabinet::read(data, &genra_av_core::cabinet::list(data), 1 << 20, 1 << 22, |_, _| true),
+        "msi" => {
+            let _ = genra_av_core::msi::shape(data);
+            if let Some(mut m) = genra_av_core::msi::open(data) {
+                let _ = genra_av_core::msi::table_findings(&mut m);
+            }
+        }
+        "tar" => {
+            for e in genra_av_core::tar::list(data).0 {
+                let _ = &data[e.offset..e.offset + e.size];
+            }
+            let _ = genra_av_core::tar::gunzip(data, 1 << 20);
         }
         "rtf" => {
             let _ = genra_av_core::rtf::findings(data);

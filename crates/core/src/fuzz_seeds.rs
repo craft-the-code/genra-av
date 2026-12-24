@@ -3,7 +3,7 @@
 //! guessing magic numbers. Run when a builder changes, then commit the files:
 //!   cargo test -p genra-av-core --lib write_fuzz_seeds -- --ignored
 
-use crate::{extract, heur, iso, pdf, pe, rar, rtf};
+use crate::{cabinet, extract, heur, iso, msi, pdf, pe, rar, rtf, sevenz, tar};
 use std::path::PathBuf;
 
 fn put(target: &str, name: &str, bytes: &[u8]) {
@@ -51,6 +51,8 @@ fn write_fuzz_seeds() {
     put("ovba", "dir-container", &[0x01, 0x0f, 0xb0, 0x00, 0x41, 0x74, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74, 0x00, 0x65]);
     put("lnk", "hidden-cmd.lnk", &lnk);
     put("pe", "packed-injector.exe", &program);
+    put("pe", "stub-with-program.dll", &pe::tests::with_resources(&[(".text", 0x6000_0020, vec![0x90; 512])], &[("KERNEL32.dll", &["WinExec"])], &[(10, &program), (16, b"CompanyName")]));
+    put("pe", "signed.exe", &pe::tests::sign(&program));
     let equation = rtf::tests::equation_object();
     put("rtf", "equation.rtf", &rtf::tests::rtf_with("Equation.3", &equation, ""));
     put("rtf", "equation.bin", &equation);
@@ -58,6 +60,19 @@ fn write_fuzz_seeds() {
     let files: &[(&str, &[u8], bool)] = &[("PO-1123.pdf.exe", b"MZ", false), ("docs/locked.js", b"x", true)];
     put("rar", "v5.rar", &rar::tests::rar5(files));
     put("rar", "v4.rar", &rar::tests::rar4(files));
+    let seven = sevenz::tests::build(&[("PO.pdf.exe", b"MZ", false), ("core.dll", &pe::tests::random(3000, 2), true)]);
+    let cab = cabinet::tests::build(&[("run.js", js), ("b.bin", &b"cabinet ".repeat(6000))], cab::CompressionType::MsZip);
+    let tar = tar::tests::build(&[("a/run.js", js), ("b.txt", b"hello")]);
+    put("sevenz", "solid.7z", &seven);
+    put("cabinet", "mszip.cab", &cab);
+    put("tar", "two-files.tar", &tar);
+    put("tar", "two-files.tar.gz", &tar::tests::gzip(&tar));
+    put("scan", "7z", &scan_seed(13, &seven));
+    put("scan", "cab", &scan_seed(14, &cab));
+    put("scan", "tar.gz", &scan_seed(16, &tar::tests::gzip(&tar)));
+    let msi = msi::tests::build(&[("ProductName", "A"), ("C", "cmd /c")], &[(34, "D", "[C] a.exe"), (38, "", "x = 1")], &[("f1", "A~1.EXE|a b.exe")], &[("media1.cab", &cab), ("Binary.h.js", js)]);
+    put("msi", "actions-and-cabinet.msi", &msi);
+    put("scan", "msi", &scan_seed(11, &msi));
     put("scan", "docm", &scan_seed(0, &docm));
     put("scan", "vbaProject.xls", &scan_seed(1, &vba));
     put("scan", "zip", &scan_seed(2, &zip));

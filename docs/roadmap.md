@@ -53,10 +53,11 @@ Catch and clean the common malware people get, not only Office macros, while sta
 
 ## Detection stream (from 22/12, towards 0.5.0)
 
-Where it stands: rules, heuristics and YARA alone catch 26 % of recent samples (21/12). Programs,
-libraries and archives (exe, dll, zip, rar, 7z, iso, msi) are near 0 % without a hash match: there is
-no reader for Windows programs, PDF, RAR, 7z or disk images yet. Macro documents and shortcuts do
-better (doc 85 %, docm 75 %, lnk 70 %); docx, xlsx, js, vbs and ps1 sit between 5 and 25 %.
+Where it stands (run of 24/12, `docs/detection/2026-12-24.md`, 400 samples): on the **123 samples no
+earlier run had, rules, heuristics and YARA alone catch 35 %** (43). On all 400 it is 59 %, up from 26 %,
+but the checks were designed from the other 277, so 35 % is the figure to plan with. Time-split: 20 % of
+20 samples. The 80 % target is far away. Programs (exe, dll), 7z, zip, pdf and a new HTA campaign are the
+weak rows.
 
 Hoan's calls (22/12):
 - **The 80 % target is time-split**: samples first seen *after* the pack was built, so a hash list
@@ -67,24 +68,32 @@ Hoan's calls (22/12):
 - **The rate is published in the repo only** (`docs/detection/`, one report per run worth keeping,
   with its caveats). Landing page and social copy only after 3 green weekly runs and Hoan's OK.
 
-Pull requests, in order (stacked where one needs the other):
+The first list of 11, all built by 24/12:
 
-1. This plan; stale docs fixed (release-plan says the updater is still to do; it shipped in 0.1.0).
-2. Rust edition 2024, `rust-version`, `rust-toolchain.toml` (CI picks the pinned toolchain up by itself).
-3. Dependency refresh (the old `deps/upgrade-2026-11` branch is already in main through #31; delete it).
-4. Measurement that runs and says the honest number: 5xx retries, time-split column, per-sample
-   facts for misses, a misses-by-family table, reports committed under `docs/detection/`.
-5. Clean corpus beyond System32: 500+ pinned public files (unsigned and signed programs, installers,
-   archives, PDFs, scripts), fetched on the runner by hash; false positives listed per rule.
-6. Fuzzing: `cargo fuzz` targets for the OLE/VBA, OOXML, zip, shortcut and new parsers, with their
-   seeds replayed as ordinary tests on stable.
-7. Windows programs: a PE reader and heuristics (packers, entropy, import shape, .NET obfuscators,
-   unsigned only), measured before and after.
-8. Archives and disk images: RAR, 7z and ISO listings, a lone program or script inside is looked at
-   like a zip's.
-9. PDF: JavaScript with an open action, launch actions, embedded programs; `pdf` joins the measured types.
-10. Scripts: JS/VBS/PowerShell droppers the current checks miss (from the facts of 4).
-11. 0.5.0 notes: CHANGELOG, whats-new, version bump (Hoan tags).
+- [x] 1 to 4, 6: plan, Rust 2024, dependencies, honest measurement, fuzzing (#48 to #51).
+- [x] 5. Clean corpus beyond System32: 1,615 pinned files, results by kind and rule (#59).
+- [x] 7. Windows programs by shape, signature digest (#55).
+- [x] 8. RAR and disk images (#54); 7z, cabinet, tar, gzip, four levels deep, entries judged together
+      (#56); Windows installers (#57).
+- [x] 9, 10. Documents, PDF, scripts (#52, #53); the gaps the 22/12 facts showed (#58).
+- [x] Beyond the list: scans on several threads and padded giants (#60); trusting a file and plain
+      advice (#61).
+- [x] Two independent reviews of the whole stack, fixed in #63.
+- [ ] 11. 0.5.0: notes and version ready; Hoan tags after pushing the two workflow patches.
+
+The whole clean corpus was scanned for the first time on 24/12: 102,117 files from 124 of 126 sources.
+UniKey, UltraViewer and WinRAR are clean. Three everyday installers were flagged and fixed (Node.js,
+mRemoteNG, MobaXterm). What is still flagged, 9 files, is known: four build and install scripts that do
+download and run code, two test archives with a password that hold programs, and three of Apache POI's
+test documents with macros.
+
+Next, by what the run missed:
+1. Executables: the shape checks find few. The static model of strategy.md (layer 4) is the real step.
+2. Scripts and HTA: a small interpreter for string building (Chr, Replace, concatenation) instead of one
+   check per disguise.
+3. Compressed RAR contents, if a decoder with UnRAR's licence is acceptable.
+4. Browser extensions in zip files (stealers for Roblox and wallets), and PDFs that only carry a link.
+5. The separate `genra-guard` process of ADR 0003, on a Windows machine.
 
 Exit for the stream: the time-split rate and the heuristics-only rate each measured on 3 runs, the
 heuristics-only rate up from 26 %, 0 false positives on System32 + the pinned clean corpus.

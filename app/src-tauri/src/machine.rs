@@ -102,7 +102,11 @@ impl Machine for Real {
             .map_err(|e| format!("{e:#}"))?
             .into_iter()
             .filter_map(|e| match e.change {
-                Change::Quarantine { path, .. } => Some(path),
+                Change::Quarantine { path, sha256, .. } => {
+                    // Noted before the file is back: the folder guard sees it within seconds.
+                    crate::trusted::taken_back(&path, &sha256);
+                    Some(path)
+                }
                 _ => None,
             })
             .collect();

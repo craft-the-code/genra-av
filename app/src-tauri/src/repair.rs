@@ -99,10 +99,17 @@ pub fn keep_cleanable(plan: &mut Plan) {
 }
 
 /// "Cách ly tệp này": moves the file aside (restorable for 30 days) after checking it is the one scanned.
-pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path) -> std::result::Result<genra_av_core::quarantine::Item, Failure> {
-    let bytes = read_checked(path).map_err(|e| Failure::failed("read", e))?;
+///
+/// `unasked` is the hash the folder guard acted on. It moves files without anyone pressing a button, so
+/// the file must still be that one and still be malware when it is read again here.
+pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path, unasked: Option<&str>) -> std::result::Result<genra_av_core::quarantine::Item, Failure> {
+    let size = std::fs::metadata(path).map_err(|e| Failure::failed("read", e))?.len();
+    let report = crate::quick::scan_path(path, size, rules).map_err(|e| Failure::failed("read", e))?;
     // The reason kept with the item is the one the result screen named (Defender's family too).
-    let report = crate::quick::checked(scan_named(&crate::util::file_name(path), &bytes, Some(&rules.pack), Some(&rules.reputation)), path, rules);
+    let report = crate::quick::checked(report, path, rules);
+    if unasked.is_some_and(|sha| !report.should_quarantine() || !report.sha256.eq_ignore_ascii_case(sha)) {
+        return Err(Failure::failed("changed", "the file changed since it was found"));
+    }
     let q = quarantine(data).map_err(|e| Failure::failed("quarantine", e))?;
     q.put(path, &report.sha256, &family_of(&report)).map_err(|e| Failure::failed("quarantine", format!("{e:#}")))
 }

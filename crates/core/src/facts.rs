@@ -4,7 +4,7 @@
 //! without the files leaving the runner. Facts are shapes and flags, never content: no strings,
 //! no code, no names from inside a document beyond archive entry names.
 
-use crate::{extract, heur, iso, pdf, pe, rar};
+use crate::{cabinet, extract, heur, iso, msi, pdf, pe, rar, sevenz, tar};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -22,6 +22,8 @@ const SCRIPT_TOKENS: &[&str] = &[
     "eval(",
     "execute(",
     "executeglobal",
+    "eth_call",
+    ":~",
     "fromcharcode",
     "string.fromcharcode",
     "chrw(",
@@ -66,6 +68,12 @@ pub struct ZipName {
     pub name: String,
     pub size: u64,
     pub encrypted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+fn base(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 #[derive(Debug, Serialize)]
@@ -94,18 +102,54 @@ pub struct Facts {
     /// RAR entries (names and sizes from the headers), at most 50.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rar: Vec<ZipName>,
+    /// 7z, cabinet and tar entries, at most 50.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archive: Vec<ZipName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
+    /// Windows installer: what kinds of actions it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msi: Option<msi::Shape>,
     /// OLE2 storage and stream paths (Office 97-2003 files, MSI, encrypted OOXML), at most 60.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ole: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf: Option<pdf::Keys>,
+    /// VBA: size, and which telling words appear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vba: Option<VbaFacts>,
     /// Disk image entries: path, size, hidden.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub iso: Vec<(String, u64, bool)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lnk: Option<LnkFacts>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VbaFacts {
+    pub modules: usize,
+    pub bytes: usize,
+    pub unreadable: bool,
+    pub auto_exec: Vec<&'static str>,
+    pub reaches_out: Vec<&'static str>,
+    pub tokens: Vec<&'static str>,
+}
+
+fn vba_facts(b: &[u8]) -> Option<VbaFacts> {
+    let f = extract::facts(b);
+    if f.vba.is_empty() && !f.vba_unreadable {
+        return None;
+    }
+    let all = f.vba.iter().map(|m| m.source.to_ascii_lowercase()).collect::<Vec<_>>().join("\n");
+    let seen = |words: &[&'static str]| words.iter().copied().filter(|w| all.contains(w)).collect();
+    Some(VbaFacts {
+        modules: f.vba.len(),
+        bytes: all.len(),
+        unreadable: f.vba_unreadable,
+        auto_exec: seen(crate::AUTO_EXEC),
+        reaches_out: seen(crate::REACHES_OUT),
+        tokens: text_facts(all.as_bytes()).tokens,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +183,8 @@ pub fn magic(b: &[u8]) -> &'static str {
         "cab"
     } else if b.starts_with(&[0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0]) {
         "lnk"
+    } else if tar::is_tar(b) {
+        "tar"
     } else if looks_like_text(b) {
         "text"
     } else {
@@ -209,16 +255,14 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
     let m = magic(b);
     let zip = if m == "zip" {
-        extract::zip_entries(b, 50)
-            .map(|v| {
-                v.into_iter()
-                    .map(|e| ZipName { size: e.data.as_ref().map(|d| d.len() as u64).unwrap_or(0), name: e.name, encrypted: e.encrypted })
-                    .collect()
-            })
+        extract::ZipReader::open(b, 50)
+            .map(|z| z.entries.into_iter().map(|e| ZipName { name: base(&e.name), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect())
             .unwrap_or_default()
     } else {
         Vec::new()
     };
+    let msi = if m == "ole" { msi::shape(b) } else { None };
+    let commands = msi.as_ref().map(|s| s.commands.clone()).filter(|c| !c.is_empty());
     Facts {
         sha256: hex::encode(Sha256::digest(b)),
         size: b.len() as u64,
@@ -228,14 +272,22 @@ pub fn facts(name: &str, b: &[u8]) -> Facts {
         pe: if m == "pe" { pe::parse(b) } else { None },
         zip,
         rar: if m == "rar" {
-            rar::list(b).entries.into_iter().filter(|e| !e.dir).take(50).map(|e| ZipName { name: e.name, size: e.size, encrypted: e.encrypted }).collect()
+            rar::list(b).entries.into_iter().filter(|e| !e.dir).take(50).map(|e| ZipName { name: e.name, size: e.size, encrypted: e.encrypted, hidden: false }).collect()
         } else {
             Vec::new()
         },
-        text: (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)])),
+        archive: match m {
+            "7z" => sevenz::list(b, 50).entries.into_iter().map(|e| ZipName { name: base(&e.name), size: e.size, encrypted: e.encrypted, hidden: e.hidden }).collect(),
+            "cab" => cabinet::list(b).files.into_iter().take(50).map(|f| ZipName { name: base(&f.name), size: f.size as u64, encrypted: false, hidden: f.hidden }).collect(),
+            "tar" => tar::list(b).0.into_iter().take(50).map(|e| ZipName { name: base(&e.name), size: e.size as u64, encrypted: false, hidden: false }).collect(),
+            _ => Vec::new(),
+        },
+        text: commands.map(|c| text_facts(c.as_bytes())).or_else(|| (m == "text").then(|| text_facts(&b[..b.len().min(4 << 20)]))),
+        msi,
         ole: if m == "ole" { ole_paths(b) } else { Vec::new() },
         pdf: (m == "pdf").then(|| pdf::keys(b)),
-        iso: if m == "iso" { iso::list(b).into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
+        vba: if m == "ole" || m == "zip" { vba_facts(b) } else { None },
+        iso: if m == "iso" { iso::list(b).0.into_iter().take(100).map(|e| (e.path, e.size as u64, e.hidden)).collect() } else { Vec::new() },
         lnk: if m == "lnk" {
             heur::parse_lnk(b).map(|l| LnkFacts {
                 target_ext: l.target.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default(),

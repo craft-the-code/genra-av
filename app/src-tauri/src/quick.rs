@@ -55,6 +55,22 @@ fn probe(dir: &Path, waiting: impl FnOnce()) {
     }
 }
 
+/// Files over this are not read whole.
+pub const MAX_FILE: u64 = 200 * 1024 * 1024;
+
+/// Scans one file on its own (picked by hand, seen by the guard, about to be quarantined), before
+/// the rails and Defender. Over the size limit only a padded program gets a report; the rest is
+/// `too_large`, which is not "clean".
+pub fn scan_path(path: &Path, size: u64, rules: &Loaded) -> Result<genra_av_core::Report, String> {
+    let (pack, reputation) = (Some(&rules.pack), Some(&rules.reputation));
+    if size > MAX_FILE {
+        use genra_av_core::large;
+        return large::worth_a_look(path, size).then(|| large::scan(path, pack, reputation)).flatten().ok_or_else(|| "too_large".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
+    Ok(genra_av_core::scan_named(&crate::util::file_name(path), &bytes, pack, reputation))
+}
+
 /// Hits on public hash feeds alone are "Đáng ngờ": they never move a file by themselves. A hit on
 /// the graded, trusted list is not "hash only" in this sense: it is malware (ADR 0004).
 pub fn hash_only(r: &genra_av_core::Report) -> bool {
@@ -78,6 +94,7 @@ pub fn checked_quiet(report: genra_av_core::Report, path: &Path, rules: &Loaded)
 /// [`checked`], asking Defender only when `defender` is true. Also says what asking did.
 fn checked_with(mut report: genra_av_core::Report, path: &Path, rules: &Loaded, defender: bool) -> (genra_av_core::Report, Outcome) {
     genra_av_machine::rails::signed_file_rail(&mut report, path);
+    crate::trusted::apply(&mut report);
     let disabled = &rules.pack.disabled;
     // Past the scan's budget, an answer Defender already gave is still used: it costs nothing.
     let outcome = if defender { defender::second_opinion(&mut report, path, disabled) } else { defender::remembered_opinion(&mut report, path, disabled) };
@@ -144,6 +161,8 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
             let hash_only = hash_only(&report);
             ScanResult { name: crate::util::file_name(&h.path), path: h.path.to_string_lossy().into_owned(), size, hash_only, report }
         })
+        // A file the user trusts is no finding any more.
+        .filter(|r| r.report.verdict.is_some_and(|v| v >= Severity::Suspicious))
         .collect();
     QuickResult {
         at: crate::util::now(),

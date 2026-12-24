@@ -13,6 +13,7 @@ anyhow = "1"
 cfb = "0.17"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.11"
+sha1 = "0.11"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,10 +22,15 @@ getrandom = "0.4"
 quick-xml = "0.43"
 memchr = "2"
 flate2 = "1"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["ppmd", "bzip2"] }
+lzxd = "0.2"
 boreal = { version = "1.4", default-features = false, features = ["object", "hash", "authenticode"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+cab = "0.6"
+msi = "0.10"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["ppmd", "bzip2", "compress", "util"] }
 uuid = "1"

@@ -4,13 +4,18 @@ members = ["crates/core", "crates/cli", "crates/machine", "app/src-tauri"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Hoan Le"]
 license = "Apache-2.0"
 repository = "https://github.com/craft-the-code/genra-av"
 publish = false
+
+# The parser tests decode megabytes of crafted input: light optimisation makes them several times
+# faster. Overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 1
 
 [profile.release]
 lto = "thin"

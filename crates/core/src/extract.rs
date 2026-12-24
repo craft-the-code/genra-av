@@ -48,6 +48,8 @@ pub struct Facts {
     /// Templates a document loads from outside itself when opened (remote template injection):
     /// the target, an http(s), UNC or file address.
     pub remote_templates: Vec<String>,
+    /// A plain archive too large or too deep to look for macros in to the end.
+    pub partly: bool,
 }
 
 pub(crate) const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -83,11 +85,15 @@ pub fn facts(bytes: &[u8]) -> Facts {
     let mut f = Facts::default();
     let mut budget = Budget::new(ZIP_BUDGET);
     match kind(bytes) {
+        // An installer is a database, not a document: its streams are read by the archive check.
+        Kind::Ole if crate::msi::open(bytes).is_some() => {}
         Kind::Ole => ole_vba(bytes, &mut f, &mut budget, 0),
         Kind::Zip => {
             if zip_vba(bytes, &mut f, &mut budget, 0).is_err() {
-                // A zip we cannot read to the end might hold anything: never call it clean.
-                f.vba_unreadable = true;
+                // An Office file we cannot read to the end might hold anything: never call it clean.
+                // Java archives with tens of thousands of entries, or names that differ only in
+                // case, end up here too: those are no Office files.
+                f.vba_unreadable = names_office_parts(bytes);
             }
         }
         Kind::Other => {}
@@ -95,39 +101,91 @@ pub fn facts(bytes: &[u8]) -> Facts {
     f
 }
 
+/// The zip names the part every Office Open XML file must have, or a macro project. Names are never
+/// compressed, so this holds for damaged directories too.
+fn names_office_parts(b: &[u8]) -> bool {
+    let has = |first: u8, name: &[u8]| {
+        memchr::memchr2_iter(first, first.to_ascii_uppercase(), b).any(|i| b.get(i..i + name.len()).is_some_and(|w| w.eq_ignore_ascii_case(name)))
+    };
+    has(b'[', CONTENT_TYPES.as_bytes()) || has(b'v', b"vbaproject.bin")
+}
+
 // ---- plain zip archives (for the archive check in lib.rs) ----
 
-/// One entry of a plain zip: its name, whether it is encrypted, and its bytes when it could be
-/// read within the budget.
+/// One entry of a plain zip, files only.
 pub struct ZipEntry {
+    /// Path with `/` between folders.
     pub name: String,
+    pub size: u64,
+    /// Its size inside the archive.
+    pub packed: u64,
     pub encrypted: bool,
-    pub data: Option<Vec<u8>>,
+    /// The Windows "hidden" attribute.
+    pub hidden: bool,
+}
+
+/// A plain zip read one entry at a time, on the same budget as Office packages (a zip bomb costs a
+/// bounded amount and the rest is skipped).
+pub struct ZipReader<'a> {
+    pub entries: Vec<ZipEntry>,
+    at: Vec<usize>,
+    zip: ZipArchive<Cursor<&'a [u8]>>,
+    budget: Budget,
+}
+
+/// Names in the directory of a zip that cannot be opened, read one record at a time.
+pub fn zip_names_anyway(b: &[u8]) -> Vec<String> {
+    memchr::memmem::find_iter(b, b"PK\x01\x02")
+        .take(MAX_ZIP_ENTRIES)
+        .filter_map(|at| {
+            let n = u16::from_le_bytes(b.get(at + 28..at + 30)?.try_into().ok()?) as usize;
+            Some(String::from_utf8_lossy(b.get(at + 46..at + 46 + n.min(1024))?).into_owned())
+        })
+        .collect()
+}
+
+impl ZipReader<'_> {
+    /// Files the archive holds, those past the listing's limit included.
+    pub fn total(&self) -> usize {
+        self.zip.len()
+    }
+
+    /// Lists the first `max` files.
+    pub fn open(bytes: &[u8], max: usize) -> Result<ZipReader<'_>> {
+        let mut zip = open_zip_as(bytes, false)?;
+        let (mut entries, mut at) = (Vec::new(), Vec::new());
+        for i in 0..zip.len().min(max) {
+            let f = zip.by_index_raw(i)?;
+            if f.is_dir() {
+                continue;
+            }
+            let name = f.name().map(|n| n.into_owned()).unwrap_or_default().replace('\\', "/");
+            // The low byte holds the DOS attributes; tools on other systems leave it (nearly) empty.
+            let hidden = f.external_attributes() & 2 != 0;
+            entries.push(ZipEntry { name, size: f.size(), packed: f.compressed_size(), encrypted: f.encrypted(), hidden });
+            at.push(i);
+        }
+        Ok(ZipReader { entries, at, zip, budget: Budget::new(ZIP_BUDGET) })
+    }
+
+    /// The first bytes of entry `i` start a program, a document or another archive, whatever its name.
+    pub fn starts_active(&mut self, i: usize) -> bool {
+        let head = self.budget.head(&mut self.zip, self.at[i]).unwrap_or_default();
+        head.starts_with(b"MZ") || head.starts_with(&OLE_MAGIC) || head.starts_with(ZIP_MAGIC) || head.starts_with(b"Rar!") || head.starts_with(b"7z\xbc\xaf") || head.starts_with(b"MSCF")
+    }
+
+    /// The bytes of entry `i`; `None` when it is encrypted, broken, or over `cap` or the budget.
+    pub fn read(&mut self, i: usize, cap: u64) -> Option<Vec<u8>> {
+        if self.entries[i].encrypted {
+            return None;
+        }
+        self.budget.read(&mut self.zip, self.at[i], cap).ok()
+    }
 }
 
 /// An OOXML package (it has `[Content_Types].xml`): read by the Office checks, not as an archive.
 pub fn is_office_package(bytes: &[u8]) -> bool {
     open_zip(bytes).map(|ar| content_types_index(&ar).is_some()).unwrap_or(false)
-}
-
-/// Entries of a plain zip, at most `max` of them, files only, read on the same budget as Office
-/// packages (a zip bomb costs a bounded amount and the rest is skipped).
-pub fn zip_entries(bytes: &[u8], max: usize) -> Result<Vec<ZipEntry>> {
-    let mut ar = open_zip(bytes)?;
-    let mut budget = Budget::new(ZIP_BUDGET);
-    let mut out = Vec::new();
-    for i in 0..ar.len().min(max) {
-        let (name, encrypted, is_dir) = {
-            let f = ar.by_index_raw(i)?;
-            (f.name().map(|n| n.into_owned()).unwrap_or_default(), f.encrypted(), f.is_dir())
-        };
-        if is_dir {
-            continue;
-        }
-        let data = if encrypted { None } else { budget.read(&mut ar, i, 64 * 1024 * 1024).ok() };
-        out.push(ZipEntry { name: name.rsplit('/').next().unwrap_or(&name).to_string(), encrypted, data });
-    }
-    Ok(out)
 }
 
 /// Calls `f` with each part of an Office package that is itself an RTF document or an OLE2 file
@@ -154,8 +212,13 @@ pub fn office_objects(bytes: &[u8], mut f: impl FnMut(&[u8])) {
 /// Most bytes decompressed for one scanned file, everything inside it included. Each reader has a
 /// budget of its own, but a zip can hold thousands of small documents that each unpack to the limit.
 const SHARED_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
+/// Most archive entries scanned for one file, archives inside archives included: thousands of tiny
+/// entries, each an archive of thousands more, cost time without costing bytes.
+const SHARED_ENTRIES: u32 = 20_000;
 
 thread_local! {
+    static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(SHARED_ENTRIES) };
     static SHARED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
@@ -169,16 +232,38 @@ pub(crate) fn with_shared_budget<T>(f: impl FnOnce() -> T) -> T {
     impl Drop for Reset {
         fn drop(&mut self) {
             SHARED.set(None);
+            STARTED.set(None);
         }
     }
     SHARED.set(Some(SHARED_BUDGET));
+    ENTRIES.set(SHARED_ENTRIES);
+    STARTED.set(Some(std::time::Instant::now()));
     let _reset = Reset;
     f()
 }
 
+/// Longest one file, everything inside it included, may keep a scan busy. Ordinary files take
+/// milliseconds; this ends work on a crafted one that every other limit let through.
+const FILE_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The file being scanned has used up its time: what is left of it is not looked at.
+pub(crate) fn out_of_time() -> bool {
+    STARTED.get().is_some_and(|t| t.elapsed() >= FILE_TIME)
+}
+
 /// What is left of the shared budget (no limit outside a scan).
 pub(crate) fn shared_left() -> u64 {
+    if out_of_time() {
+        return 0;
+    }
     SHARED.get().unwrap_or(u64::MAX)
+}
+
+/// Takes one entry from the entry budget; false when it is spent.
+pub(crate) fn shared_entry() -> bool {
+    let left = ENTRIES.get();
+    ENTRIES.set(left.saturating_sub(1));
+    left > 0 || SHARED.get().is_none()
 }
 
 pub(crate) fn shared_charge(n: u64) {
@@ -203,7 +288,8 @@ impl Budget {
         let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
         let limit = cap.min(self.left).min(shared_left());
         ensure!(f.size() <= limit, "{name}: {} bytes is over the {limit}-byte budget", f.size());
-        let mut buf = Vec::with_capacity(f.size() as usize);
+        // The size is the archive's claim: room is made as the bytes arrive.
+        let mut buf = Vec::with_capacity(f.size().min(1024 * 1024) as usize);
         let read = f.take(limit + 1).read_to_end(&mut buf);
         // Charged whether or not the read succeeds: a member that lies about its size and fails
         // part way must still cost what it made us decompress, or a package of many such members
@@ -240,6 +326,12 @@ impl Budget {
 /// [`MAX_ZIP_ENTRIES`] entries, no two entries with the same part name (case-insensitive) or
 /// hidden behind the same name, and no two entries sharing bytes (overlapping-entry zip bombs).
 pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
+    open_zip_as(bytes, true)
+}
+
+/// [`open_zip`]; with `office` false, names that differ only in case are two files, as they are on
+/// Linux and in Java archives. Office would pick one of them, so there they are refused.
+fn open_zip_as(bytes: &[u8], office: bool) -> Result<ZipArchive<Cursor<&[u8]>>> {
     // Every central directory entry starts with this signature, so this bounds the entry count
     // before the zip crate allocates anything per entry.
     let signatures = memchr::memmem::find_iter(bytes, b"PK\x01\x02").count();
@@ -249,6 +341,8 @@ pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
     // The zip crate keeps one entry per exact name; the directory may list more.
     if let Some(n) = central_directory_count(bytes) {
         ensure!(n == ar.len() as u64, "zip directory lists {n} entries but only {} distinct names", ar.len());
+        // Tools that read the directory to its end find what the count leaves out.
+        ensure!(records_past(bytes, n) != Some(true), "zip directory holds more than it counts: hidden entries overlap the end");
     }
     let mut seen = HashSet::new();
     let mut spans = Vec::with_capacity(ar.len());
@@ -256,7 +350,7 @@ pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
         let f = ar.by_index_raw(i)?;
         // Every name must decode: the readers below look entries up by name.
         let name = f.name().context("zip entry name cannot be read")?.into_owned();
-        ensure!(seen.insert(opc::part_name(&name)), "zip has two entries named {name}");
+        ensure!(!office || seen.insert(opc::part_name(&name)), "zip has two entries named {name}");
         let start = f.data_start().context("zip entry has no data offset")?;
         let end = start.checked_add(f.compressed_size()).context("zip entry size overflows")?;
         ensure!(end <= bytes.len() as u64, "zip entry {name} runs past the end of the file");
@@ -267,6 +361,36 @@ pub(crate) fn open_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
         ensure!(w[1].0 >= w[0].1, "zip entries overlap");
     }
     Ok(ar)
+}
+
+/// Whether another directory record follows the `n` the zip admits to. `None`: the directory is not
+/// where the end record says.
+fn records_past(b: &[u8], n: u64) -> Option<bool> {
+    let from = b.len().saturating_sub(22 + 65_535);
+    let end = from + memchr::memmem::rfind(&b[from..], b"PK\x05\x06")?;
+    let u32_at = |o: usize| b.get(o..o + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize);
+    let (mut size, mut offset) = (u32_at(end + 12)?, u32_at(end + 16)?);
+    // zip64: a locator just before the end record points at one with 64-bit fields.
+    if let Some(loc) = end.checked_sub(20).filter(|&l| b[l..].starts_with(b"PK\x06\x07")) {
+        let u64_at = |o: usize| b.get(o..o.checked_add(8)?).and_then(|v| usize::try_from(u64::from_le_bytes(v.try_into().ok()?)).ok());
+        let rec = u64_at(loc + 8)?;
+        if b.get(rec..).is_some_and(|r| r.starts_with(b"PK\x06\x06")) {
+            (size, offset) = (u64_at(rec.checked_add(40)?)?, u64_at(rec.checked_add(48)?)?);
+        }
+    }
+    let record = |o: usize| b.get(o..).is_some_and(|r| r.starts_with(b"PK\x01\x02"));
+    // Something may have been put in front of the zip (a self-extractor): offsets are then short.
+    let Some(mut at) = [Some(offset), end.checked_sub(size)].into_iter().flatten().find(|&o| record(o)) else {
+        return if n == 0 { Some(false) } else { None };
+    };
+    for _ in 0..n {
+        if !record(at) {
+            return None;
+        }
+        let len = |o: usize| b.get(at + o..at + o + 2).map(|v| u16::from_le_bytes([v[0], v[1]]) as usize);
+        at += 46 + len(28)? + len(30)? + len(32)?;
+    }
+    Some(record(at))
 }
 
 /// Total entry count from the end-of-central-directory record (zip64 if it says so).
@@ -357,19 +481,24 @@ fn zip_vba(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize) -> Re
         if !(claimed || is_ole || is_zip) {
             continue;
         }
+        // Office opens an Office package or a VBA project. In a plain archive (a backup with years of
+        // .xls files) running out of room says nothing about macros.
+        let unread = |f: &mut Facts| if types.is_some() || claimed { f.vba_unreadable = true } else { f.partly = true };
         if depth >= MAX_NESTING {
-            f.vba_unreadable = true;
+            unread(f);
             continue;
         }
         let Ok(inner) = budget.read(&mut ar, i, u64::MAX) else {
-            f.vba_unreadable = true;
+            unread(f);
             continue;
         };
         if is_ole {
-            ole_vba(&inner, f, budget, depth + 1);
+            if crate::msi::open(&inner).is_none() {
+                ole_vba(&inner, f, budget, depth + 1);
+            }
         } else if is_zip {
             if zip_vba(&inner, f, budget, depth + 1).is_err() {
-                f.vba_unreadable = true;
+                f.vba_unreadable |= names_office_parts(&inner);
             }
         } else {
             // Says it is a VBA project but is not an OLE2 file: unreadable, not absent.
@@ -543,7 +672,7 @@ fn ole_vba_inner(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize)
         if nested_ole {
             ole_vba(&inner, f, budget, depth + 1);
         } else if zip_vba(&inner, f, budget, depth + 1).is_err() {
-            f.vba_unreadable = true;
+            f.vba_unreadable |= names_office_parts(&inner);
         }
     }
     Ok(())
@@ -570,7 +699,8 @@ pub(crate) mod tests {
         let z = zip_of(&[("a.txt", &[b'a'; 1000]), ("b.txt", &[b'b'; 1000])]);
         with_shared_budget(|| {
             SHARED.set(Some(1500));
-            let got: Vec<bool> = zip_entries(&z, 10).unwrap().iter().map(|e| e.data.is_some()).collect();
+            let mut r = ZipReader::open(&z, 10).unwrap();
+            let got: Vec<bool> = (0..r.entries.len()).map(|i| r.read(i, u64::MAX).is_some()).collect();
             assert_eq!(got, [true, false]);
             assert_eq!(shared_left(), 500);
         });
@@ -680,9 +810,13 @@ pub(crate) mod tests {
 
     #[test]
     fn broken_zip_is_unreadable_not_clean() {
-        let mut z = zip_of(&[("a.xml", b"<a/>")]);
+        let mut z = zip_of(&[("[Content_Types].xml", b"<a/>")]);
         z.truncate(z.len() - 10);
         assert!(facts(&z).vba_unreadable);
+        // A damaged archive that is no Office file says nothing about macros.
+        let mut z = zip_of(&[("a.class", b"x")]);
+        z.truncate(z.len() - 10);
+        assert!(!facts(&z).vba_unreadable);
     }
 
     #[test]
@@ -690,17 +824,22 @@ pub(crate) mod tests {
         // A deflated member that expands past the budget: reported, never read to the end.
         let mut ole = OLE_MAGIC.to_vec();
         ole.extend_from_slice(&vec![0u8; 3 * 1024 * 1024]);
-        let z = zip_of(&[("xl/a.bin", &ole)]);
+        let types: &[u8] = br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#;
+        let z = zip_of(&[("[Content_Types].xml", types), ("xl/a.bin", &ole)]);
         assert!(z.len() < 64 * 1024, "fixture must be small on disk");
-        let mut f = Facts::default();
-        let mut b = Budget::new(1024 * 1024);
-        zip_vba(&z, &mut f, &mut b, 0).unwrap();
-        assert!(f.vba_unreadable);
+        let read = |z: &[u8]| {
+            let mut f = Facts::default();
+            zip_vba(z, &mut f, &mut Budget::new(1024 * 1024), 0).unwrap();
+            (f.vba_unreadable, f.partly)
+        };
+        assert_eq!(read(&z), (true, false));
+        // A backup of old workbooks: not looked at to the end, which accuses nobody.
+        assert_eq!(read(&zip_of(&[("2019/thu chi.xls", &ole)])), (false, true));
     }
 
     #[test]
     fn duplicate_and_overlapping_entries_are_refused() {
-        let z = zip_of(&[("a.xml", b"<a/>"), ("A.XML", b"<b/>")]);
+        let z = zip_of(&[("[content_types].xml", b"<a/>"), ("[Content_Types].xml", b"<b/>")]);
         assert!(open_zip(&z).is_err());
         assert!(facts(&z).vba_unreadable);
         // Two directory entries pointing at the same local entry.

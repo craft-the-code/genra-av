@@ -34,7 +34,7 @@ import datetime
 import json
 import os
 
-COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught", "unseen", "unseen_no_hash")
+COLUMNS = ("n", "scanned", "any", "no_hash", "yara", "malware", "defender", "fresh", "fresh_caught", "unseen", "unseen_no_hash", "new", "new_no_hash")
 
 
 def rows(path: str):
@@ -83,22 +83,69 @@ def shape(facts: dict | None) -> str:
             bits.append(p["packer"])
         elif p.get("packed_ratio", 0) >= 0.5:
             bits.append("packed")
+        elif p.get("random_ratio", 0) >= 0.5:
+            bits.append("random" + (" (known formats)" if p.get("compressed_formats") else ""))
+        if p.get("autoit"):
+            bits.append("AutoIt")
+        if p.get("embedded_program"):
+            bits.append("carries a program")
         if p.get("signed"):
-            bits.append("signed")
+            bits.append("signature altered" if p.get("signature_altered") else "signed")
         if p.get("overlay", 0) > 0 and not p.get("installer"):
             bits.append("overlay")
         return "pe " + ", ".join(bits)
-    if m in ("zip", "rar") and facts.get(m):
-        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in facts[m]})
-        locked = any(e.get("encrypted") for e in facts[m])
+    entries = facts.get(m) if m in ("zip", "rar") else facts.get("archive")
+    if entries:
+        inner = sorted({(e["name"].rsplit(".", 1)[-1].lower() if "." in e["name"] else "-") for e in entries})
+        locked = any(e.get("encrypted") for e in entries)
         return f"{m} of {'/'.join(inner[:4])}" + (" (locked)" if locked else "")
+    if facts.get("vba"):
+        v = facts["vba"]
+        words = (v.get("auto_exec", [])[:2] + v.get("reaches_out", [])[:3]) or ["no telling words"]
+        return f"{m} with VBA" + (" (unreadable)" if v.get("unreadable") else "") + ": " + ", ".join(words)
+    if facts.get("msi"):
+        i = facts["msi"]
+        told = (facts.get("text") or {}).get("tokens", [])[:4]
+        return f"msi, actions {'/'.join(i.get('actions', {})) or 'none'}" + (", remote agent" if i.get("remote_agent") else "") + (f", {', '.join(told)}" if told else "")
     if m == "text" and facts.get("text"):
         t = facts["text"]
         return "text " + (", ".join(t.get("tokens", [])[:5]) or "no telling words") + (f", token {t['longest_token']}" if t.get("longest_token", 0) > 1000 else "")
     return m
 
 
-def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
+KINDS = {
+    "programs": "exe scr com cpl sys ocx",
+    "libraries": "dll mui winmd",
+    "installers": "msi msix msp cab",
+    "archives": "zip 7z rar tar tgz gz jar iso img",
+    "scripts": "ps1 psm1 psd1 bat cmd vbs vbe js jse wsf hta",
+    "documents": "doc docx docm xls xlsx xlsm xlsb rtf ppt pptx",
+    "PDF": "pdf",
+    "shortcuts": "lnk url",
+}
+
+
+def pinned_source(path: str) -> str:
+    """The corpus source a clean file came from ("winget-unikey.unikey", "poi"), if any."""
+    p = path.replace("\\", "/")
+    return p.split("/pinned/", 1)[1].split("/", 1)[0] if "/pinned/" in p else ""
+
+
+def listed_sources() -> int:
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clean-corpus.json"), encoding="utf-8") as f:
+            return len({e["source"] for e in json.load(f)["files"]})
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def clean_kind(path: str) -> str:
+    ext = path.rsplit(".", 1)[-1].lower() if "." in os.path.basename(path.replace("\\", "/")) else ""
+    return next((k for k, exts in KINDS.items() if ext in exts.split()), "other")
+
+
+def build(malware: str, manifest_path: str, clean: list[str], known: set[str] | None = None) -> dict:
+    """`known`: samples earlier runs recorded facts of, so ones the checks may have been designed from."""
     samples, published, committed = load_manifest(manifest_path)
     pack_time, engine_time = when(published), when(committed)
     info = {m["sha256"]: m for m in samples}
@@ -112,6 +159,8 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
             by_type[m["type"]]["fresh"] += 1
         if engine_time and seen and seen > engine_time:
             by_type[m["type"]]["unseen"] += 1
+        if known is not None and m["sha256"] not in known:
+            by_type[m["type"]]["new"] += 1
     missed_families = collections.Counter()
     misses = []
     asked_defender = False
@@ -135,6 +184,8 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
                 s["fresh_caught"] += 1
         if no_hash:
             s["no_hash"] += 1
+            if known is not None and r.get("sha256", "") not in known:
+                s["new_no_hash"] += 1
             if engine_time and seen and seen > engine_time:
                 s["unseen_no_hash"] += 1
         if any(f["rule"].startswith("yara.") for f in found):
@@ -155,12 +206,21 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
 
     fp = []
     clean_n = pinned_n = 0
+    sources = set()
+    kinds = collections.defaultdict(lambda: {"n": 0, "pinned": 0, "flagged": 0})
     for path in clean:
         for r in rows(path):
             clean_n += 1
-            pinned_n += "/pinned/" in r["path"].replace("\\", "/")
+            pinned = "/pinned/" in r["path"].replace("\\", "/")
+            pinned_n += pinned
+            if pinned:
+                sources.add(pinned_source(r["path"]))
+            kind = kinds[clean_kind(r["path"])]
+            kind["n"] += 1
+            kind["pinned"] += pinned
             found = [f["rule"] for f in r.get("findings", []) if serious(f)]
             if found:
+                kind["flagged"] += 1
                 fp.append((r["path"], found))
     total = {k: sum(s[k] for s in by_type.values()) for k in COLUMNS}
     yara_fp = collections.Counter(r.split("@")[0][len("yara."):] for _, rules in fp for r in rules if r.startswith("yara."))
@@ -174,6 +234,9 @@ def build(malware: str, manifest_path: str, clean: list[str]) -> dict:
         "engine_committed": committed,
         "clean": clean_n,
         "clean_pinned": pinned_n,
+        "clean_sources": len(sources),
+        "clean_sources_listed": listed_sources(),
+        "clean_kinds": {k: dict(v) for k, v in sorted(kinds.items())},
         "false_positives": len(fp),
         "false_positive_files": fp[:200],
         "false_positive_rules": dict(fp_rules),
@@ -201,8 +264,14 @@ def markdown(r: dict, run: str = "") -> str:
     p(f"- **Rules and heuristics alone: {pct(total['no_hash'], total['n'])}** of {total['n']} samples.")
     if r.get("engine_committed"):
         p(f"  On samples first seen after this engine was committed ({r['engine_committed']}): **{pct(total['unseen_no_hash'], total['unseen'])}** of {total['unseen']}. The rest may include samples the checks were designed from.")
+    if total.get("new"):
+        p(f"  **On samples no earlier run had: {pct(total['new_no_hash'], total['new'])}** of {total['new']}. The checks were designed from the others, so this is the figure to judge them by.")
     p(f"- With hash lists: {pct(total['any'], total['n'])} (upper bound: the lists and the samples both come from MalwareBazaar).")
     p(f"- False positives: **{r['false_positives']}** of {r['clean']} clean files" + (f", {r['clean_pinned']} of them from the pinned public corpus.\n" if r.get("clean_pinned") else " (the pinned public corpus was not among them).\n"))
+    got, listed = r.get("clean_sources", 0), r.get("clean_sources_listed", 0)
+    if got and got < listed * 0.8:
+        # The scan ended early or the downloads failed: "0 false positives" would then say little.
+        p(f"  **Only {got} of the corpus' {listed} sources were scanned: this count of false positives is not the whole corpus.**\n")
     asked = r["defender"]
     extra = " Raised to malware by Defender |" if asked else ""
     p("| File type | Samples | Not scanned | First seen after the pack | Caught of those | Caught without hash lists | Caught | By YARA rules | Rated malware |" + extra)
@@ -234,8 +303,19 @@ def markdown(r: dict, run: str = "") -> str:
     if r.get("missed_families"):
         p("\nMost-missed families: " + ", ".join(f"{k} ({v})" for k, v in list(r["missed_families"].items())[:10]))
     p(f"\nClean files scanned: {r['clean']}; false positives: **{r['false_positives']}**.")
-    for path, rules in r.get("false_positive_files", [])[:50]:
-        p(f"- `{path}`: {', '.join(rules)}")
+    if r.get("clean_kinds"):
+        p("\n| Clean files | Scanned | From the pinned corpus | Wrongly flagged |")
+        p("|---|---:|---:|---:|")
+        for k, v in r["clean_kinds"].items():
+            p(f"| {k} | {v['n']} | {v['pinned']} | {v['flagged']} |")
+    if r.get("false_positive_rules"):
+        p("\nWrongly flagged, by rule:\n")
+        examples = {}
+        for path, rules in r.get("false_positive_files", []):
+            for rule in rules:
+                examples.setdefault(rule.split("@")[0], []).append(path)
+        for rule, n in sorted(r["false_positive_rules"].items(), key=lambda kv: -kv[1]):
+            p(f"- **{rule}** ({n}): " + ", ".join(f"`{x}`" for x in examples.get(rule, [])[:5]))
     if r.get("yara_false_positive_rules"):
         p("\nYARA rules that matched clean files (add to rules/yara-disabled.json):")
         for name, n in sorted(r["yara_false_positive_rules"].items(), key=lambda kv: -kv[1]):
