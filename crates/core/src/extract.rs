@@ -139,7 +139,7 @@ pub fn zip_names_anyway(b: &[u8]) -> Vec<String> {
         .take(MAX_ZIP_ENTRIES)
         .filter_map(|at| {
             let n = u16::from_le_bytes(b.get(at + 28..at + 30)?.try_into().ok()?) as usize;
-            Some(String::from_utf8_lossy(b.get(at + 46..at + 46 + n)?).into_owned())
+            Some(String::from_utf8_lossy(b.get(at + 46..at + 46 + n.min(1024))?).into_owned())
         })
         .collect()
 }
@@ -341,6 +341,8 @@ fn open_zip_as(bytes: &[u8], office: bool) -> Result<ZipArchive<Cursor<&[u8]>>> 
     // The zip crate keeps one entry per exact name; the directory may list more.
     if let Some(n) = central_directory_count(bytes) {
         ensure!(n == ar.len() as u64, "zip directory lists {n} entries but only {} distinct names", ar.len());
+        // Tools that read the directory to its end find what the count leaves out.
+        ensure!(records_past(bytes, n) == Some(false), "zip directory holds more than it counts: hidden entries overlap the end");
     }
     let mut seen = HashSet::new();
     let mut spans = Vec::with_capacity(ar.len());
@@ -359,6 +361,29 @@ fn open_zip_as(bytes: &[u8], office: bool) -> Result<ZipArchive<Cursor<&[u8]>>> 
         ensure!(w[1].0 >= w[0].1, "zip entries overlap");
     }
     Ok(ar)
+}
+
+/// Whether another directory record follows the `n` the zip admits to. `None`: the directory is not
+/// where the end record says.
+fn records_past(b: &[u8], n: u64) -> Option<bool> {
+    let from = b.len().saturating_sub(22 + 65_535);
+    let end = from + memchr::memmem::rfind(&b[from..], b"PK\x05\x06")?;
+    let u32_at = |o: usize| b.get(o..o + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize);
+    let (size, offset) = (u32_at(end + 12)?, u32_at(end + 16)?);
+    if offset == u32::MAX as usize || n == 0 {
+        return Some(false); // zip64 and empty archives: left to the count
+    }
+    let record = |o: usize| b.get(o..).is_some_and(|r| r.starts_with(b"PK\x01\x02"));
+    // Something may have been put in front of the zip (a self-extractor): offsets are then short.
+    let mut at = [offset, end.checked_sub(size)?].into_iter().find(|&o| record(o))?;
+    for _ in 0..n {
+        if !record(at) {
+            return None;
+        }
+        let len = |o: usize| b.get(at + o..at + o + 2).map(|v| u16::from_le_bytes([v[0], v[1]]) as usize);
+        at += 46 + len(28)? + len(30)? + len(32)?;
+    }
+    Some(record(at))
 }
 
 /// Total entry count from the end-of-central-directory record (zip64 if it says so).

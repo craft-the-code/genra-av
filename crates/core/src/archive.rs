@@ -136,6 +136,12 @@ fn label(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// An archive or disk image that holds other people's files. Office files and installers are zip and
+/// OLE2 inside too, but each is one thing.
+pub(crate) fn is_container(b: &[u8]) -> bool {
+    label(b).is_some_and(|l| l != "msi" && !(l == "zip" && extract::is_office_package(b)))
+}
+
 /// Findings of everything inside an archive or disk image, as `<rule>@<label>` with the entry's
 /// name. Nothing when `b` is no archive or lies too deep.
 pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
@@ -155,7 +161,8 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
                 // two readers see different files, and no zip tool writes them.
                 let names = extract::zip_names_anyway(b);
                 let runs = |n: &&String| ext_of(n) != "jar" && RUNS_ON_CLICK.contains(&ext_of(n).as_str());
-                let twice = names.iter().filter(runs).find(|n| names.iter().filter(|m| m == n).count() > 1);
+                let mut seen = std::collections::HashSet::new();
+                let twice = names.iter().filter(runs).find(|n| !seen.insert(n.as_str()));
                 let program = twice.or_else(|| if format!("{e:#}").contains("overlap") { names.iter().find(runs) } else { None });
                 if let Some(n) = program.filter(|_| names.len() < 5_000) {
                     let name = base_of(n);
@@ -233,6 +240,7 @@ pub(crate) fn findings(name: &str, b: &[u8], scan: Scan<'_>) -> Vec<Finding> {
         "msi" => {
             let Some(mut m) = msi::open(b) else { return Vec::new() };
             r.out = msi::table_findings(&mut m);
+            r.partly |= m.partly;
             // One budget for all its cabinets.
             let end = extract::shared_left().saturating_sub(extract::ZIP_BUDGET);
             msi::each_carried(&mut m, |c| match c {
@@ -366,18 +374,13 @@ impl Reader<'_> {
             // A nested archive that was not fully checked leaves this one not fully checked.
             self.partly |= inner.findings.iter().any(|f| f.severity == Severity::Info && f.family == "archive");
             for f in inner.findings.into_iter().filter(|f| f.severity >= Severity::Suspicious) {
-                // An archive is the user's own container: one bad file in a backup must not take the
-                // rest away unasked. Alone in it, it may, on Genra's own rules only: a signature
-                // that would hold back a list match cannot be checked in here.
-                let alone = self.entries.len() == 1 && label != "msi";
-                let move_it = f.auto_quarantine && alone && !f.rule.starts_with("hash.") && !f.rule.starts_with("yara.");
                 found.push(Finding {
                     rule: if f.rule.contains('@') { f.rule } else { format!("{}@{label}", f.rule) },
                     family: f.family,
                     severity: f.severity,
                     message_vi: format!("Trong tệp nén có {name}: {}", f.message_vi),
                     message_en: f.message_en.map(|m| format!("Inside the archive, {name}: {m}")),
-                    auto_quarantine: move_it,
+                    auto_quarantine: f.auto_quarantine,
                 });
             }
             // Kept for the look at all of them together; a lure has a handful of programs.
@@ -638,15 +641,22 @@ mod tests {
         let worm = vba_project_bin();
         let sure = |name: &str, b: &[u8]| {
             let r = scan_named(name, b, Some(&pack), None);
-            (r.verdict, r.should_quarantine())
+            (r.verdict, r.sure(), r.should_quarantine())
         };
-        assert_eq!(sure("a.xls", &worm), (Some(Severity::Malware), true));
+        assert_eq!(sure("a.xls", &worm), (Some(Severity::Malware), true, true));
         let files: &[(&str, &[u8])] = &[("2025/a.xls", &worm), ("2025/so sach.txt", b"data")];
         let packed: Vec<(&str, &[u8], bool)> = files.iter().map(|&(n, d)| (n, d, false)).collect();
         for (name, b) in [("sao luu.zip", zip_of(files)), ("sao luu.7z", seven(&packed)), ("sao luu.tgz", t::gzip(&t::build(files)))] {
-            assert_eq!(sure(name, &b), (Some(Severity::Malware), false), "{name}");
+            assert_eq!(sure(name, &b), (Some(Severity::Malware), true, false), "{name}");
         }
-        assert_eq!(sure("a.zip", &zip_of(&files[..1])), (Some(Severity::Malware), true), "nothing else in it");
+        assert!(!sure("luong.zip", &zip_of(&files[..1])).2, "one workbook, which can be cleaned");
+        // Windows Defender's word, or a YARA match on bytes stored as they are, is no different.
+        let mut r = scan_named("sao luu.tar", &t::build(files), None, None);
+        let said = |rule: &str| Finding { severity: Severity::Malware, auto_quarantine: true, ..finding(rule.into(), "x".into(), "x".into()) };
+        r.findings = vec![said("defender.Trojan_X"), said("yara.X")];
+        assert!(r.sure() && !r.should_quarantine());
+        r.findings.push(said("hash.trusted-1"));
+        assert!(r.should_quarantine(), "the archive itself is known");
     }
 
     #[test]
@@ -654,6 +664,26 @@ mod tests {
         let mut b = b"MZ".to_vec();
         b.resize(PACKED_CAP + 1, 0);
         assert_eq!(found("a.zip", &zip_of(&[("xem.exe", &b)])), ["builtin.program_padded@zip"]);
+    }
+
+    #[test]
+    fn a_directory_that_says_less_than_it_holds() {
+        // The end record counts one file; the directory lists two, and other tools unpack both.
+        let mut z = zip_of(&[("a.txt", b"hello"), ("b.js", DROPPER)]);
+        let end = memchr::memmem::rfind(&z, b"PK\x05\x06").unwrap();
+        z[end + 8] = 1;
+        z[end + 10] = 1;
+        assert_eq!(found("a.zip", &z), ["builtin.zip_unreadable_program"]);
+        // Thousands of records that each claim a long name over the same bytes.
+        let mut fake = b"PK\x03\x04".to_vec();
+        for _ in 0..19_000 {
+            let mut r = b"PK\x01\x02".to_vec();
+            r.resize(46, b'a');
+            r[28..30].copy_from_slice(&u16::MAX.to_le_bytes());
+            fake.extend(r);
+        }
+        assert!(extract::zip_names_anyway(&fake).iter().map(String::len).sum::<usize>() < 64 << 20);
+        found("a.zip", &fake);
     }
 
     #[test]

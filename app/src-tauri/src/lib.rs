@@ -1029,7 +1029,7 @@ async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Res
         if !trusted::may_trust(&p, &report) {
             return Err("malware".into());
         }
-        trusted::add(&report.sha256, &util::file_name(&p), report.should_quarantine()).map_err(|e| format!("{e:#}"))
+        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| e.to_string())?

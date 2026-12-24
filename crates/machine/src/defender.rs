@@ -74,7 +74,7 @@ pub fn wants(report: &Report, path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     report.verdict == Some(Severity::Suspicious)
         && !report.allowed
-        && !report.should_quarantine()
+        && !report.sure()
         && ASKED.contains(&ext.as_str())
         // An old-format document renamed to .exe is still the user's document; installers
         // (.msi, .msp) are compound files too. Renamed new-format documents and PDFs are caught
@@ -392,7 +392,7 @@ mod tests {
 
     fn report(findings: Vec<Finding>) -> Report {
         let verdict = findings.iter().map(|f| f.severity).max();
-        Report { sha256: "0".repeat(64), kind: genra_av_core::extract::Kind::Other, vba_modules: vec![], findings, verdict, allowed: false, incomplete: false }
+        Report { sha256: "0".repeat(64), kind: genra_av_core::extract::Kind::Other, vba_modules: vec![], findings, verdict, allowed: false, incomplete: false, container: false }
     }
 
     fn suspicious(rule: &str) -> Finding {

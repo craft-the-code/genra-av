@@ -62,7 +62,7 @@ mod tests {
 
     fn report(findings: Vec<Finding>) -> Report {
         let verdict = findings.iter().map(|f| f.severity).max();
-        Report { sha256: "0".repeat(64), kind: genra_av_core::extract::Kind::Other, vba_modules: vec![], findings, verdict, allowed: false, incomplete: false }
+        Report { sha256: "0".repeat(64), kind: genra_av_core::extract::Kind::Other, vba_modules: vec![], findings, verdict, allowed: false, incomplete: false, container: false }
     }
 
     fn hash_hit(trusted: bool) -> Finding {

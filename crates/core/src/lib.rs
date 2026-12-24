@@ -71,13 +71,23 @@ pub struct Report {
     pub allowed: bool,
     /// The scan ran out of time: another try may see more, so this result is not remembered.
     pub incomplete: bool,
+    /// An archive or disk image: a container of other files, most of them likely the user's own.
+    pub container: bool,
 }
 
 impl Report {
-    /// True when a rule, a built-in heuristic or a trusted hash list says malware. A hit on an
-    /// untrusted hash feed alone never quarantines.
-    pub fn should_quarantine(&self) -> bool {
+    /// Whether Genra is sure this is, or holds, malware: a rule, a built-in heuristic or a trusted hash
+    /// list says so. A hit on an untrusted hash feed alone never counts.
+    pub fn sure(&self) -> bool {
         self.findings.iter().any(|f| f.severity == Severity::Malware && f.auto_quarantine)
+    }
+
+    /// Whether the file may be moved without asking. The one place this is decided, whoever found
+    /// what: Genra's rules, YARA, a hash list or Windows Defender. What was found on a file inside
+    /// (`rule@zip`) never moves the outer one, and a backup is not taken away for one of its files:
+    /// an archive goes only when its own hash is known malware.
+    pub fn should_quarantine(&self) -> bool {
+        self.findings.iter().any(|f| f.severity == Severity::Malware && f.auto_quarantine && !f.rule.contains('@') && (!self.container || f.rule.starts_with("hash.")))
     }
 }
 
@@ -109,7 +119,7 @@ pub fn scan_named(name: &str, bytes: &[u8], pack: Option<&Pack>, reputation: Opt
             extract::with_shared_budget(|| {
                 let mut r = scan_named_at(name, bytes, archive::Scan { pack, reputation, depth: 0 });
                 r.incomplete = yara::spent() || extract::out_of_time();
-                if r.incomplete && !r.allowed && r.verdict.is_none() {
+                if r.incomplete && !r.allowed && r.verdict < Some(Severity::Suspicious) {
                     r.findings.push(Finding {
                         rule: "builtin.scan_incomplete".into(),
                         family: "unreadable".into(),
@@ -147,7 +157,7 @@ fn guarded(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputation::Re
             }
         }
         let verdict = findings.iter().map(|f| f.severity).max();
-        Report { sha256, kind: extract::kind(bytes), vba_modules: Vec::new(), findings, verdict, allowed, incomplete: false }
+        Report { sha256, kind: extract::kind(bytes), vba_modules: Vec::new(), findings, verdict, allowed, incomplete: false, container: false }
     })
 }
 
@@ -163,13 +173,7 @@ fn scan_named_at(name: &str, bytes: &[u8], scan: archive::Scan<'_>) -> Report {
     if report.allowed {
         return report;
     }
-    // Rules read the macros of workbooks inside a plain zip as if they were the zip's own. The archive
-    // check below reports them by file and decides whether the archive may be moved for them.
-    if report.kind == extract::Kind::Zip && !extract::is_office_package(bytes) {
-        for f in report.findings.iter_mut().filter(|f| !f.rule.starts_with("hash.")) {
-            f.auto_quarantine = false;
-        }
-    }
+    report.container = archive::is_container(bytes);
     let mut extra = heur::name_findings(name);
     extra.extend(heur::script_findings(name, bytes));
     let shapes = heur::script_shape_findings(name, bytes);
@@ -254,7 +258,7 @@ pub fn scan_with(bytes: &[u8], pack: Option<&Pack>, reputation: Option<&reputati
         findings.clear();
     }
     let verdict = findings.iter().map(|f| f.severity).max();
-    Report { sha256, kind, vba_modules: facts.vba, findings, verdict, allowed, incomplete: false }
+    Report { sha256, kind, vba_modules: facts.vba, findings, verdict, allowed, incomplete: false, container: false }
 }
 
 fn matches(rule: &rules::Rule, sha256: &str, vba: &[VbaModule]) -> bool {

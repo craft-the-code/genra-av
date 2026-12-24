@@ -72,9 +72,14 @@ pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
     let mut stack = vec![(extent, len, String::new(), 0usize)];
     let mut seen = std::collections::HashSet::new();
     let mut records = 0usize;
+    let mut deeper = false;
     while let Some((extent, len, prefix, depth)) = stack.pop() {
         // A directory that points back at one already read would loop forever.
-        if depth > MAX_DEPTH || !seen.insert(extent) {
+        if depth > MAX_DEPTH {
+            deeper = true;
+            continue;
+        }
+        if !seen.insert(extent) {
             continue;
         }
         let Some(start) = extent.checked_mul(SECTOR) else { continue };
@@ -109,7 +114,7 @@ pub fn list(b: &[u8]) -> (Vec<Entry>, bool) {
             }
         }
     }
-    let whole = !udf && out.len() < MAX_ENTRIES && records < MAX_RECORDS;
+    let whole = !udf && !deeper && out.len() < MAX_ENTRIES && records < MAX_RECORDS;
     (out, whole)
 }
 

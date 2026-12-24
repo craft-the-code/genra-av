@@ -23,6 +23,8 @@ const MAX_CELLS: usize = 1_000_000;
 const TABLE_CAP: u64 = 32 * 1024 * 1024;
 const STREAM_CAP: u64 = 100 * 1024 * 1024;
 
+/// Most custom actions looked at; large installers have a few hundred.
+const MAX_ACTIONS: usize = 4096;
 /// Longest command line, script and total of both looked at. Windows itself stops at 32 KB for a
 /// command; a package can refer to one long string thousands of times.
 const COMMAND_CAP: usize = 64 * 1024;
@@ -64,6 +66,8 @@ pub struct Msi<'a> {
     wide: usize,
     /// Table name to its columns' types, in order.
     columns: HashMap<Rc<str>, Vec<u16>>,
+    /// Some of what it runs was not looked at.
+    pub partly: bool,
 }
 
 /// Reads a package. `None` for other OLE2 files, and for a document that carries an installer's
@@ -80,7 +84,7 @@ pub fn open(b: &[u8]) -> Option<Msi<'_>> {
     if !has("!_StringPool") || !has("!_StringData") || document {
         return None;
     }
-    let mut m = Msi { file, streams, strings: Vec::new(), wide: 2, columns: HashMap::new() };
+    let mut m = Msi { file, streams, strings: Vec::new(), wide: 2, columns: HashMap::new(), partly: false };
     m.read_strings()?;
     for row in m.rows("_Columns", &[0x0d40, 0x0502, 0x0d40, 0x0502]) {
         let kind: i32 = row[3].parse().unwrap_or(0);
@@ -200,6 +204,7 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
     for r in actions.iter().filter(|r| r.len() >= 4 && kind(r) == 51) {
         props.entry(r[2].clone()).or_insert_with(|| r[3].clone());
     }
+    m.partly |= actions.len() > MAX_ACTIONS;
     let fill = |s: &str| {
         let mut out = String::new();
         // What goes in is limited too: "[][][]..." expands to nothing however long it is.
@@ -218,7 +223,7 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
     };
     let mut out: Vec<(&'static str, String)> = Vec::new();
     let mut total = 0;
-    for r in actions.iter().filter(|r| r.len() >= 4).take(4096) {
+    for r in actions.iter().filter(|r| r.len() >= 4).take(MAX_ACTIONS) {
         let (source, target) = (&r[2], &r[3]);
         let value = || props.get(source).map(|v| clip(v, SCRIPT_CAP).to_string()).unwrap_or_default();
         match kind(r) {
@@ -231,8 +236,10 @@ fn commands(m: &mut Msi<'_>) -> Vec<(&'static str, String)> {
             51 => out.push(("bat", fill(target))),
             _ => {}
         }
-        total += source.len().min(COMMAND_CAP) + target.len().min(SCRIPT_CAP);
+        // What was read and what came of it: either can be large on its own.
+        total += source.len().min(COMMAND_CAP) + target.len().min(SCRIPT_CAP) + out.last().map_or(0, |(_, t)| t.len());
         if total >= COMMANDS_CAP || crate::extract::shared_left() == 0 {
+            m.partly = true;
             break;
         }
     }
@@ -276,6 +283,10 @@ pub fn shape(b: &[u8]) -> Option<Shape> {
 pub fn table_findings(m: &mut Msi<'_>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     for (ext, text) in commands(m) {
+        if crate::extract::out_of_time() {
+            m.partly = true;
+            break;
+        }
         let found = if ext == "bat" {
             heur::installer_command(&text)
         } else {
@@ -445,7 +456,7 @@ pub(crate) mod tests {
         let props = vec![("Name", long.as_str()); 60_000];
         let actions = vec![(34, "x", "[Name][Name][Name][Name]"); 3_000];
         let t = std::time::Instant::now();
-        assert!(found(&build(&props, &actions, &[], &[])).is_empty());
+        assert_eq!(found(&build(&props, &actions, &[], &[])), ["builtin.archive_partly_checked@msi"]);
         assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 
@@ -454,6 +465,14 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         let long = "[]".repeat(30_000);
         found(&build(&[], &vec![(34, "x", long.as_str()); 20_000], &[], &[]));
+        // One long script that every action runs from a property.
+        let script = "x = 1\n".repeat(150_000);
+        let b = build(&[("S", script.as_str())], &vec![(54, "S", ""); 3_000], &[], &[]);
+        assert!(commands(&mut open(&b).unwrap()).iter().map(|(_, t)| t.len()).sum::<usize>() < 2 * COMMANDS_CAP);
+        // Actions past the limit are not passed over in silence.
+        let mut many = vec![(34, "x", "a.exe"); MAX_ACTIONS];
+        many.push((34, "x", "mshta http://203.0.113.9/a.hta"));
+        assert_eq!(found(&build(&[], &many, &[], &[])), ["builtin.archive_partly_checked@msi"]);
         // A table of thousands of columns is no installer's.
         let b = build(&[("a", "b")], &[], &[], &[]);
         assert!(open(&b).unwrap().rows("Property", &[0x0502; 5000]).is_empty());

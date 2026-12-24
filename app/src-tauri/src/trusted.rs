@@ -111,12 +111,12 @@ pub fn was_taken_back(path: &Path, sha256: &str) -> bool {
 
 /// Whether the user may trust the file at `path`, given what the scan says about it.
 pub fn may_trust(path: &Path, report: &Report) -> bool {
-    !report.should_quarantine() || was_taken_back(path, &report.sha256)
+    !report.sure() || was_taken_back(path, &report.sha256)
 }
 
 /// Drops the findings of a file the user trusts.
 pub fn apply(report: &mut Report) {
-    let known = STORE.read().is_ok_and(|s| s.list.iter().any(|t| t.sha256.eq_ignore_ascii_case(&report.sha256) && (t.sure || !report.should_quarantine())));
+    let known = STORE.read().is_ok_and(|s| s.list.iter().any(|t| t.sha256.eq_ignore_ascii_case(&report.sha256) && (t.sure || !report.sure())));
     if known {
         report.findings.clear();
         report.verdict = None;
