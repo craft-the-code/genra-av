@@ -7,6 +7,7 @@ mod guard;
 mod history;
 mod lookup;
 pub mod machine;
+mod notify;
 mod packs;
 mod quick;
 mod repair;
@@ -688,6 +689,7 @@ fn hit_item(h: &ScanResult) -> HitItem {
         verdict: h.report.verdict,
         family: top.map(|f| f.family.clone()),
         hash_only: h.hash_only,
+        settled: false,
     }
 }
 
@@ -1010,6 +1012,7 @@ async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Res
     let st = app.state::<AppState>();
     let p = st.allowed(&path)?;
     let rules = st.rules();
+    let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let size = std::fs::metadata(&p).map_err(|e| format!("read: {e}"))?.len();
         // Judged without the trust list: a file already on it must not look harmless here.
@@ -1024,10 +1027,20 @@ async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Res
         if !trusted::may_trust(&p, &report) {
             return Err("malware".into());
         }
-        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))
+        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))?;
+        if let Ok(mut h) = a.state::<AppState>().history.lock() {
+            let _ = h.settle(&path);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// How many files wait for the user, as the window counts them: shown on the tray icon.
+#[tauri::command]
+fn set_waiting(app: AppHandle, n: usize) {
+    tray::set_waiting(&app, n);
 }
 
 #[tauri::command]
@@ -1197,6 +1210,7 @@ pub fn run() {
             app.manage(state);
             #[cfg(debug_assertions)]
             e2e_script(app.handle());
+            notify::setup(app.handle());
             guard::start(app.handle().clone());
             if let Err(e) = tray::setup(app.handle()) {
                 eprintln!("tray: {e}");
@@ -1280,7 +1294,8 @@ pub fn run() {
             report_false_positive,
             trust_file,
             trusted_files,
-            untrust_file
+            untrust_file,
+            set_waiting
         ])
         .build(tauri::generate_context!())
         .expect("error while building Genra AV")

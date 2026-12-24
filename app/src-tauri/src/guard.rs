@@ -185,10 +185,10 @@ fn notification(lang: &str, hit: &ScanResult, place: &str) -> (String, String) {
     let malware = hit.report.verdict == Some(Severity::Malware) && !hit.hash_only;
     if lang == "en" {
         let title = if malware { "Genra AV found malware" } else { "Genra AV found a suspicious file" };
-        (title.into(), format!("{} in {place}. Open Genra AV to clean it or move it aside.", hit.name))
+        (title.into(), format!("{} in {place}. Click here to look at it.", hit.name))
     } else {
         let title = if malware { "Genra AV tìm thấy mã độc" } else { "Genra AV thấy một tệp đáng ngờ" };
-        (title.into(), format!("{} trong {place}. Mở Genra AV để dọn hoặc cách ly.", hit.name))
+        (title.into(), format!("{} trong {place}. Bấm vào đây để xem.", hit.name))
     }
 }
 
@@ -231,8 +231,7 @@ fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&
                 let place = place(&lang);
                 if told.first(&hit.path, &hit.report.sha256, Instant::now()) {
                     let (title, body) = blocked_notification(&lang, &name, &place);
-                    use tauri_plugin_notification::NotificationExt;
-                    let _ = app.notification().builder().title(title).body(body).show();
+                    crate::notify::show(app, title, body, crate::notify::Opens::Window);
                 }
                 let _ = app.emit("guard-blocked", Blocked { name, place });
                 return;
@@ -246,10 +245,7 @@ fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&
     }
     let lang = st.lang();
     let (title, body) = notification(&lang, &hit, &place(&lang));
-    {
-        use tauri_plugin_notification::NotificationExt;
-        let _ = app.notification().builder().title(title).body(body).show();
-    }
+    crate::notify::show(app, title, body, crate::notify::Opens::File(hit.path.clone()));
     crate::record_check(app, &hit);
     let _ = app.emit("guard-hit", &hit);
 }

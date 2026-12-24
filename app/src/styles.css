@@ -420,3 +420,4 @@ legend { font-size: 17px; line-height: 24px; font-weight: 700; padding: 0; margi
 .tech { margin-top: 4px; font-size: 12px; color: var(--text-muted); }
 .tech summary { cursor: pointer; width: max-content; }
 .tech code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+.welcome-actions { margin-top: 14px; }

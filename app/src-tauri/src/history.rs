@@ -21,6 +21,9 @@ pub struct HitItem {
     pub family: Option<String>,
     #[serde(default)]
     pub hash_only: bool,
+    /// The user chose to ignore it: no longer waiting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +148,14 @@ impl History {
         self.save()
     }
 
+    /// The user ignores the file at `path`: scans that found it no longer list it as waiting.
+    pub fn settle(&mut self, path: &str) -> Result<()> {
+        for i in self.entries.iter_mut().flat_map(|e| &mut e.items).filter(|i| i.path == path) {
+            i.settled = true;
+        }
+        self.save()
+    }
+
     fn save(&self) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -197,8 +208,14 @@ mod tests {
             verdict: Some(Severity::Malware),
             family: Some("kangatang".into()),
             hash_only: false,
+            settled: false,
         });
         let back: Entry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back.items, e.items);
+        let dir = std::env::temp_dir().join(format!("genra-app-history-settle-{}", std::process::id()));
+        let mut h = History { path: dir.join("history.json"), entries: vec![e] };
+        h.settle("/x/a.xls").unwrap();
+        assert!(History::load(&dir).entries[0].items[0].settled, "ignored files stay ignored after a restart");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

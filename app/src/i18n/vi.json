@@ -313,7 +313,7 @@
   "message.paste": "Mở Zalo, chọn người gửi tệp, dán vào ô nhắn và gửi.",
   "message.close": "Đóng",
   "settings.shell_menu": "Mục “Kiểm tra bằng Genra AV” khi bấm chuột phải vào tệp",
-  "settings.shell_menu.text": "Bấm chuột phải vào một tệp trong File Explorer để kiểm tra ngay. Trên Windows 11, mục này nằm trong “Show more options”.",
+  "settings.shell_menu.text": "Bấm chuột phải vào một tệp trong File Explorer để kiểm tra ngay. Trên Windows 11, mục này nằm trong “Hiển thị thêm tuỳ chọn” (Show more options).",
   "settings.shell_menu.error": "Chưa thêm được vào menu: {detail}",
   "footer.guard.loading": "Canh gác thư mục…",
   "footer.guard.on": "Đang canh gác",
@@ -425,5 +425,13 @@
   "list.handled": "Đã xử lý",
   "list.waiting": "Đang chờ",
   "list.folder": "Thư mục: Genra quét riêng, xem ở Tổng quan",
-  "list.folder.busy": "Genra đang quét chỗ khác nên chưa quét thư mục này. Đợi quét xong rồi kéo lại."
+  "list.folder.busy": "Genra đang quét chỗ khác nên chưa quét thư mục này. Đợi quét xong rồi kéo lại.",
+  "hint.right_click": "Gợi ý: trong File Explorer, bấm chuột phải vào tệp rồi chọn “Kiểm tra bằng Genra AV”. Trên Windows 11, bấm “Hiển thị thêm tuỳ chọn” (Show more options) trước.",
+  "settings.guarding": "Canh gác và lối tắt",
+  "welcome.title": "Genra đang làm gì trên máy bạn",
+  "welcome.guard": "Kiểm tra tệp mới trong Downloads và Zalo ngay khi tệp về, và quét USB khi cắm vào.",
+  "welcome.autostart": "Mở cùng máy và chạy ở khay hệ thống. Đóng cửa sổ thì Genra vẫn canh gác.",
+  "welcome.private": "Đọc tệp ngay trên máy, không gửi tệp của bạn cho Genra.",
+  "welcome.ok": "Đã hiểu",
+  "welcome.change": "Đổi trong Cài đặt"
 }

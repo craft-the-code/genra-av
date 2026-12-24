@@ -109,7 +109,7 @@ export interface Entry {
   /** Files and folders a scan could not check; 1 for a checked file with a part not looked at. */
   unchecked?: number;
 }
-export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean }
+export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean; /** The user chose to ignore it. */ settled?: boolean }
 export interface QuarantineItem { id: string; original_path: string; sha256: string; size: number; reason: string; quarantined_at: number }
 export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[] }
 
@@ -214,6 +214,9 @@ export const onRulesChanged = (f: () => void): Promise<UnlistenFn> => listen("ru
 export const onOpened = (f: () => void): Promise<UnlistenFn> => listen("opened", () => f());
 export const onGuardHit = (f: (r: ScanResult) => void): Promise<UnlistenFn> => listen<ScanResult>("guard-hit", (e) => f(e.payload));
 export const onGuardStatus = (f: (s: GuardStatus) => void): Promise<UnlistenFn> => listen<GuardStatus>("guard-status", (e) => f(e.payload));
+/** A notification or the tray menu leads to a file: this one, or the first that waits. */
+export const onLook = (f: (path: string | null) => void): Promise<UnlistenFn> => listen<string | null>("look", (e) => f(e.payload));
+export const setWaiting = (n: number) => invoke<void>("set_waiting", { n });
 export interface GuardBlocked { name: string; place: string }
 export const onGuardBlocked = (f: (b: GuardBlocked) => void): Promise<UnlistenFn> => listen<GuardBlocked>("guard-blocked", (e) => f(e.payload));
 export const onGuardUsb = (f: (u: GuardUsb) => void): Promise<UnlistenFn> => listen<GuardUsb>("guard-usb", (e) => f(e.payload));

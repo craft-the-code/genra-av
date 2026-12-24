@@ -114,6 +114,8 @@ const state = {
   copied: false,
   notice: null as Notice,
   dragOver: false,
+  /** The first-start card is still to be read. */
+  welcome: false,
   /** Buttons whose call is in flight (key per button), shown busy one by one, never the page. */
   pending: new Set<string>(),
   /** Startup reads that have not answered yet; each component waits only for its own. */
@@ -455,10 +457,11 @@ const HIT_ROWS = 5;
 function openItems(e: api.Entry): api.HitItem[] {
   const dealt = new Set(
     (state.history?.entries ?? [])
-      .filter((x) => x.at >= e.at && (x.kind === "repair" || x.kind === "quarantine") && !x.undone)
+      // Repaired, moved aside, or checked again since and found clean.
+      .filter((x) => x.at >= e.at && (((x.kind === "repair" || x.kind === "quarantine") && !x.undone) || (x.kind === "check" && !x.verdict && !x.unchecked)))
       .flatMap((x) => [x.path as string, ...(x.sources ?? [])]),
   );
-  return (e.items ?? []).filter((i) => !dealt.has(i.path) && !state.quick.handled.has(i.path));
+  return (e.items ?? []).filter((i) => !i.settled && !dealt.has(i.path) && !state.quick.handled.has(i.path));
 }
 
 /** "Quét tuỳ chọn": the whole computer, or folders the user picks (several at once). */
@@ -749,17 +752,33 @@ function healthSummary(): string {
   </section>`;
 }
 
+/** Once, on the first start: what Genra has switched on by itself, and that files stay here. It says
+ * only what is really on (a login item may be refused, the guard switched off). */
+function welcomeCard(): string {
+  if (!state.welcome || !state.guard || !state.autostart) return "";
+  const said = [
+    state.guard.on ? t("welcome.guard") : "",
+    state.autostart.registered ? t("welcome.autostart") : "",
+    t("welcome.private"),
+  ].filter(Boolean);
+  return `<section class="card" aria-labelledby="welcome-title"><h2 class="overline" id="welcome-title">${esc(t("welcome.title"))}</h2>
+    <ul class="bullets ok">${said.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+    <div class="actions welcome-actions"><button class="btn" data-action="welcome-ok" data-fid="welcome-ok">${esc(t("welcome.ok"))}</button>
+      <button class="link" data-action="nav" data-page="settings" data-fid="welcome-settings">${esc(t("welcome.change"))}</button></div></section>`;
+}
+
 function overview(): string {
   return `<h1 tabindex="-1">${esc(t("overview.title"))}</h1>
     ${noticeBlock()}
     ${band()}
+    ${welcomeCard()}
     ${statsRow()}
     ${customCard()}
     ${hitsCard()}
     ${uncheckedCard()}
     ${healthSummary()}
     ${historyCard()}
-    <p class="hint">${esc(t("hint.drop"))}</p>`;
+    <p class="hint">${esc(t(state.shellMenu?.supported && state.shellMenu.on && !state.shellMenu.error ? "hint.right_click" : "hint.drop"))}</p>`;
 }
 
 // ---------- Kiểm tra tệp
@@ -1443,14 +1462,16 @@ function settingsPage(): string {
       <section class="card"><fieldset><legend>${esc(t("settings.lang"))}</legend><div class="choices">
         ${radio("lang", "vi", "Tiếng Việt", getLang() === "vi")}${radio("lang", "en", "English", getLang() === "en")}
       </div></fieldset></section>
+      <section class="card"><h3>${esc(t("settings.guarding"))}</h3>
+        ${guardToggle()}
+        ${autostartToggle()}
+        ${shellMenuToggle()}
+      </section>
       <section class="card"><h3>${esc(t("settings.privacy"))}</h3><p class="flat">${esc(t("settings.privacy.text"))}</p>
         <label class="toggle"><input type="checkbox" name="send_hashes" data-fid="send-hashes"${state.settings.send_hashes ? " checked" : ""}${state.pending.has("send-hashes") || !state.loaded.settings ? " disabled" : ""}>
           <span class="switch" aria-hidden="true"></span>
           <span><span class="toggle-title">${esc(t("settings.send_hashes"))}</span><span class="row-sub">${esc(t("settings.send_hashes.text"))}</span></span></label>
-        ${guardToggle()}
-        ${autostartToggle()}
         ${onlineLookupToggle()}
-        ${shellMenuToggle()}
         <div class="install-id">
           <div class="row-text"><span class="toggle-title" id="install-id-label">${esc(t("settings.install_id"))}</span>
             <code class="mono" aria-labelledby="install-id-label" data-fid="install-id">${state.installId ? esc(state.installId) : '<span class="skel bar inline" aria-label="…"></span>'}</code>
@@ -1592,7 +1613,18 @@ function spoken(): string {
  * until the file is let go. */
 const dropLayer = () => (state.dragOver ? `<div class="drop-layer" aria-hidden="true"><div>${line("file-check", 40)}<p>${esc(t("scan.drop.release"))}</p></div></div>` : "");
 
+/** The tray icon shows whether files wait, since the window is closed most of the time. */
+let toldWaiting = 0;
+function tellTray() {
+  if (!state.loaded.history || state.quick.running) return;
+  const n = new Set([...remainingHits().map((h) => h.path), ...pendingItems().map((p) => p.item.path)]).size;
+  if (n === toldWaiting) return;
+  toldWaiting = n;
+  void api.setWaiting(n).catch(() => {});
+}
+
 function render(focusHeading = false) {
+  tellTray();
   const active = document.activeElement as HTMLElement | null;
   const fid = active?.dataset?.fid;
   // A mouse click should not leave a keyboard focus ring behind after the re-render.
@@ -1722,6 +1754,8 @@ function finishOpened(shown: boolean) {
   const { items } = state.opened;
   const folders = items.filter((i) => i.error === "not_a_file").map((i) => i.path);
   if (items.length === 1 && !folders.length) {
+    // Deleted or moved by the user since it was found: nothing waits there any more.
+    if (reason(items[0].error ?? "") === "gone") state.quick.handled.add(items[0].path);
     if (!shown) return void refreshHistory();
     const { result, error = "" } = items[0];
     if (result) {
@@ -2091,6 +2125,11 @@ root.addEventListener("click", (ev) => {
       void withPending(`undo:${u.id}`, () => doUndo(u));
       break;
     }
+    case "welcome-ok":
+      state.welcome = false;
+      store("genra.welcome", "read");
+      render();
+      break;
     case "restore-ask":
       state.restoring = el.dataset.id ?? "";
       render();
@@ -2392,6 +2431,14 @@ async function start() {
     void refreshHistory();
     render();
   });
+  await api.onLook((path) => {
+    const waiting = remainingHits();
+    const hit = path ? waiting.find((h) => h.path === path) : waiting[0];
+    if (hit) {
+      showResult(hit);
+      render(true);
+    } else go("overview");
+  });
   await api.onGuardUsb((u) => {
     state.guardUsb = u;
     render();
@@ -2425,6 +2472,9 @@ async function start() {
   const hist = await api.history().catch(() => ({ entries: [], other_quarantine: [] }) as api.HistoryView);
   state.history = hist;
   state.loaded.history = true;
+  // Shown until it is read, also when the first start was cut short; never to someone who updates.
+  if (!hist.entries.length && !store("genra.welcome")) store("genra.welcome", "unread");
+  state.welcome = store("genra.welcome") === "unread";
   render();
   // "Máy của bạn" takes seconds on Windows (PowerShell): read it in the background soon after
   // start, so the tab is usually ready when opened.

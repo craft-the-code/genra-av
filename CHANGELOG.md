@@ -103,6 +103,10 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   whether they sent it. Getting malware back from quarantine asks once more, and says not to open it.
 - Several files dropped together, or picked together in File Explorer, are all checked and listed, the ones
   that need you first. A folder dropped on the window is scanned.
+- A notification about a found file opens the window on that file when clicked. While files wait, the tray icon
+  has a red dot and its menu a way to them, for notifications that were missed.
+- The first start says what Genra switched on by itself (the folder guard, starting with the computer) and
+  where to change it. The overview's tip names the right-click entry where it exists.
 - Failures are said in plain words with what to do; the system's own message is under "Chi tiết kỹ thuật".
 
 ### Fixed

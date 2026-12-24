@@ -425,5 +425,13 @@
   "list.handled": "Dealt with",
   "list.waiting": "Waiting",
   "list.folder": "A folder: scanned on its own, see Overview",
-  "list.folder.busy": "Genra is scanning somewhere else, so this folder has not been scanned. Drop it again when that is done."
+  "list.folder.busy": "Genra is scanning somewhere else, so this folder has not been scanned. Drop it again when that is done.",
+  "hint.right_click": "Tip: in File Explorer, right-click a file and choose “Check with Genra AV”. On Windows 11, press “Show more options” first.",
+  "settings.guarding": "Guard and shortcuts",
+  "welcome.title": "What Genra is doing on this computer",
+  "welcome.guard": "Checks new files in Downloads and Zalo as they arrive, and scans USB sticks when they are plugged in.",
+  "welcome.autostart": "Starts with the computer and runs in the system tray. Closing the window keeps the guard on.",
+  "welcome.private": "Reads files on this computer; your files are never sent to Genra.",
+  "welcome.ok": "Got it",
+  "welcome.change": "Change this in Settings"
 }
