@@ -67,7 +67,7 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
-- "Đừng báo tệp này nữa" on a suspicious file, and after taking a file back from quarantine: Genra
+- "Bỏ qua, đừng báo nữa" on a suspicious file, and after taking a file back from quarantine: Genra
   leaves that exact content alone from then on, and checks it again if it changes. The list stays on
   the computer and is shown in Cài đặt. A file rated malware can only be trusted after it was
   quarantined and taken back; the folder guard leaves a file just taken back where it is, and says so.
@@ -91,8 +91,39 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
   Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 645 Windows scripts, and
   archives in odd formats. The detection report lists clean files by kind and false positives by rule.
+- "Máy an toàn" is said only when a scan of the usual places finished, every file it met could be checked
+  and the computer's health is in order. Defender's protection switched off now leads the overview;
+  health items without a one-press fix count as things to look at.
+- Files and folders a scan could not check (no permission, locked, too large, out of time) are counted,
+  listed and kept in the history instead of being passed over. A file Genra could only partly look at,
+  password-protected Office documents included, is no longer called safe, alone or in a scan.
+- What was found waits until something is done about it or the file is gone: finds of the folder guard and
+  of single checks too, also after a restart, and files taken back. Before, only a scan's finds were kept.
+- A suspicious file is amber everywhere and never cleaned from the overview: the plan is shown first, with
+  "Bỏ qua, đừng báo nữa" beside it. Sure malware is listed first, and the done screen leads to the next file.
+- The ready-made message to a sender says "infected" for sure malware only; for a suspicious file it asks
+  whether they sent it. Getting malware back from quarantine asks once more, and says not to open it.
+- Several files dropped together, or picked together in File Explorer, are all checked and listed, the ones
+  that need you first. A folder dropped on the window is scanned.
+- A notification about a found file opens the window on that file when clicked. While files wait, the tray icon
+  has a red dot and its menu a way to them, for notifications that were missed.
+- The first start says what Genra switched on by itself (the folder guard, starting with the computer) and
+  where to change it. The overview's tip names the right-click entry where it exists.
+- Failures are said in plain words with what to do; the system's own message is under "Chi tiết kỹ thuật".
 
 ### Fixed
+- The window redraws only what changed. During a scan it used to replace every button eight times a second:
+  a press on "Dừng" could be lost, and the first scan's progress bar never seemed to move.
+- Dragging a file across the window no longer closes the result on screen or ends a repair that waits for
+  Excel. Files brought in meanwhile are kept for after it, and the wait can be left with "Để sau".
+- Long file names are cut in the middle: the end (`.pdf.exe`) is what gives a disguise away. They no longer
+  push the result off the screen.
+- Checking many files no longer pushes older undo entries out of the history.
+- A program or script moved to quarantine is no longer reported as "cleaned, your data is unchanged", and one
+  Windows would not let go of is not reported as dealt with.
+- A repair that failed and could not be put back offers its "Hoàn tác" on the screen and in the history.
+- Files cleaned under another name, or moved aside by "Dọn sạch giúp tôi", are not listed as waiting again
+  after Genra restarts.
 - False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to
   talk to Windows Script Host), modules named like `iterator.zip.js`, scripts that install software
   from its maker's own site, and Java archives called "macros that cannot be read".

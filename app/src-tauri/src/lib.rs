@@ -7,6 +7,7 @@ mod guard;
 mod history;
 mod lookup;
 pub mod machine;
+mod notify;
 mod packs;
 mod quick;
 mod repair;
@@ -61,6 +62,9 @@ struct AppState {
     guard: Mutex<guard::Status>,
     /// The window's language, for texts Rust shows itself (notifications, the Explorer menu).
     lang: Mutex<String>,
+    /// Files Explorer asked to check that the window has not taken yet. Five files picked together
+    /// start Genra five times, and the first ones may come before the window can listen.
+    opened: Mutex<Vec<PathBuf>>,
     /// Online lookup answers by hash prefix (off in this build, see lookup.rs).
     lookup: lookup::Cache,
 }
@@ -79,8 +83,9 @@ const PREVIEW_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 /// A repair plan that came back "close Excel first", with what the done screen needs.
 struct Pending {
     plan: genra_av_machine::repair::Plan,
-    name: String,
+    path: PathBuf,
     family: String,
+    verdict: Option<Severity>,
 }
 
 impl AppState {
@@ -130,7 +135,33 @@ pub struct ScanResult {
     size: u64,
     /// Only a public hash feed matched: shown as "Đáng ngờ", never moved automatically.
     hash_only: bool,
+    /// What Genra could not look at in this file, in both languages: with any of these the window
+    /// never says "safe".
+    not_checked: Vec<Note>,
     report: genra_av_core::Report,
+}
+
+#[derive(Debug, Serialize)]
+struct Note {
+    vi: String,
+    en: String,
+}
+
+impl ScanResult {
+    /// The result for `path` as the window shows it.
+    fn new(path: &Path, size: u64, report: genra_av_core::Report) -> ScanResult {
+        ScanResult {
+            name: util::file_name(path),
+            path: path.to_string_lossy().into_owned(),
+            size,
+            hash_only: quick::hash_only(&report),
+            not_checked: report
+                .not_checked()
+                .map(|f| Note { vi: f.message_vi.clone(), en: f.message_en.clone().unwrap_or_else(|| f.message_vi.clone()) })
+                .collect(),
+            report,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -163,12 +194,18 @@ fn rules_info(st: St) -> RulesInfo {
     }
 }
 
-/// A file passed on the command line (`genra-av-app <file>`, later "Open with Genra AV").
+/// Files passed on the command line, by the first start or by "Kiểm tra bằng Genra AV" while Genra
+/// runs. Each is given to the window once.
 #[tauri::command]
-fn launch_path(st: St) -> Option<String> {
-    let p = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_file())?;
-    st.allow(&p);
-    Some(p.to_string_lossy().into_owned())
+fn take_opened(st: St) -> Vec<String> {
+    let paths = st.opened.lock().map(|mut o| std::mem::take(&mut *o)).unwrap_or_default();
+    paths
+        .iter()
+        .map(|p| {
+            st.allow(p);
+            p.to_string_lossy().into_owned()
+        })
+        .collect()
 }
 
 /// The open dialog runs here, not in the window, so the picked path joins the allowlist.
@@ -196,7 +233,7 @@ async fn scan_file(app: AppHandle, path: String) -> Result<ScanResult, String> {
         let report = quick::scan_path(&p, meta.len(), &rules)?;
         let mut report = quick::checked(report, &p, &rules);
         a.state::<AppState>().look_up(&mut report);
-        Ok(ScanResult { name: util::file_name(&p), path, size: meta.len(), hash_only: quick::hash_only(&report), report })
+        Ok(ScanResult::new(&p, meta.len(), report))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -210,20 +247,11 @@ fn record_check(app: &AppHandle, result: &ScanResult) {
     let st = app.state::<AppState>();
     let top = result.report.findings.iter().max_by_key(|f| f.severity);
     st.record(Entry {
-        id: util::new_id(),
-        at: util::now(),
-        kind: Kind::Check,
-        name: result.name.clone(),
         path: Some(result.path.clone()),
-        verdict: result.report.verdict.filter(|v| *v >= Severity::Suspicious),
+        verdict: quick::shown_verdict(&result.report),
         family: top.map(|f| f.family.clone()),
-        files: None,
-        hits: None,
-        undo: None,
-        undone: false,
-        stopped: false,
-        folders: 0,
-        items: Vec::new(),
+        unchecked: u32::from(!result.not_checked.is_empty()),
+        ..Entry::new(Kind::Check, result.name.clone())
     });
     if result.report.verdict.is_some_and(|v| v >= Severity::Suspicious) {
         send_detection(app, &result.report.sha256, top.map(|f| f.rule.clone()));
@@ -239,8 +267,9 @@ struct RepairProgress {
 }
 
 /// Runs a plan, records a finished repair in the history, keeps a plan that waits for Excel.
-fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, family: String) -> Result<RepairView, repair::Failure> {
+fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, path: PathBuf, family: String, verdict: Option<Severity>) -> Result<RepairView, repair::Failure> {
     let st = app.state::<AppState>();
+    let name = util::file_name(&path);
     let a = app.clone();
     let report = st
         .machine
@@ -248,36 +277,40 @@ fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, 
             let _ = a.emit("repair-progress", RepairProgress { phase: "step", step: Some(p) });
         })
         .map_err(|e| failure("other", e))?;
-    let view = repair::view(&plan, &name, &family, report);
+    let view = repair::view(&plan, &path, &family, report);
     match &view {
-        RepairView::Done { group_id, cleaned, .. } => {
+        RepairView::Done { group_id, cleaned, fate, dealt, .. } => {
             for p in repair::clean_paths(&view) {
                 st.allow(&p);
             }
             st.record(Entry {
-                id: util::new_id(),
-                at: util::now(),
-                kind: Kind::Repair,
-                name: name.clone(),
                 path: cleaned.first().map(|c| c.clean_path.clone()),
-                verdict: None,
+                sources: dealt.clone(),
+                left: *fate == repair::Fate::Left,
+                verdict,
                 family: Some(family.clone()),
                 files: Some(plan.steps.len() as u64),
-                hits: None,
                 undo: Some(Undo::Group { id: group_id.clone() }),
-                undone: false,
-                stopped: false,
-                folders: 0,
-                items: Vec::new(),
+                ..Entry::new(Kind::Repair, name.clone())
             });
             st.invalidate_overview();
         }
         RepairView::NeedsExcel { group_id, .. } => {
             if let Ok(mut p) = st.pending.lock() {
-                p.insert(group_id.clone(), Pending { plan, name, family });
+                p.insert(group_id.clone(), Pending { plan, path, family, verdict });
             }
         }
-        RepairView::NotDone { .. } => {}
+        // Put back as it was: nothing to keep. Otherwise its "Hoàn tác" must outlive this screen.
+        RepairView::NotDone { rolled_back: true, .. } => {}
+        RepairView::NotDone { report, .. } => {
+            st.record(Entry {
+                family: Some(family.clone()),
+                verdict,
+                undo: Some(Undo::Group { id: report.group_id.clone() }),
+                ..Entry::new(Kind::Unfinished, name.clone())
+            });
+            st.invalidate_overview();
+        }
     }
     Ok(view)
 }
@@ -359,7 +392,7 @@ async fn repair_file(app: AppHandle, path: String) -> Result<RepairView, repair:
             repair::keep_cleanable(&mut plan);
             (plan, repair::family_of(&report))
         });
-        execute(&a, plan, util::file_name(&p), family)
+        execute(&a, plan, p, family, quick::shown_verdict(&report))
     })
     .await
     .map_err(|e| failure("other", e))?
@@ -372,7 +405,7 @@ async fn continue_repair(app: AppHandle, group_id: String) -> Result<RepairView,
     tauri::async_runtime::spawn_blocking(move || {
         let st = a.state::<AppState>();
         let pending = st.pending.lock().ok().and_then(|mut p| p.remove(&group_id)).ok_or_else(|| failure("not_found", "no repair is waiting"))?;
-        execute(&a, pending.plan, pending.name, pending.family)
+        execute(&a, pending.plan, pending.path, pending.family, pending.verdict)
     })
     .await
     .map_err(|e| failure("other", e))?
@@ -405,31 +438,23 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
     let p = st.allowed(&path).map_err(|e| failure("not_allowed", e))?;
     let rules = st.rules();
     let data = st.data.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
+    let (item, verdict) = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
         .await
         .map_err(|e| failure("other", e))??;
-    let name = record_quarantine(&st, &item);
+    let name = record_quarantine(&st, &item, verdict);
     Ok(Quarantined { id: item.id, name })
 }
 
-/// Keeps a quarantined file in the history with its "Lấy lại"; returns the file's name.
-pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item) -> String {
+/// Keeps a quarantined file in the history with its "Lấy lại"; returns the file's name. The window
+/// asks once more before it gives sure malware back, so the verdict is kept too.
+pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item, verdict: Severity) -> String {
     let name = util::file_name(&item.original_path);
     st.record(Entry {
-        id: util::new_id(),
-        at: util::now(),
-        kind: Kind::Quarantine,
-        name: name.clone(),
         path: Some(item.original_path.to_string_lossy().into_owned()),
-        verdict: None,
         family: Some(item.reason.clone()),
-        files: None,
-        hits: None,
+        verdict: Some(verdict),
         undo: Some(Undo::Quarantine { id: item.id.clone() }),
-        undone: false,
-        stopped: false,
-        folders: 0,
-        items: Vec::new(),
+        ..Entry::new(Kind::Quarantine, name.clone())
     });
     name
 }
@@ -477,15 +502,33 @@ struct HistoryView {
     entries: Vec<EntryView>,
     /// Quarantined files with no history entry (moved there by the command line, for example).
     other_quarantine: Vec<genra_av_core::quarantine::Item>,
+    /// Found files that are no longer where they were: moved aside, deleted, on a USB stick taken out.
+    missing: Vec<String>,
 }
 
-#[tauri::command]
+/// The files the history says something was found in and that are gone.
+fn missing(entries: &[Entry]) -> Vec<String> {
+    let known = entries.iter().filter(|e| e.verdict.is_some() && e.kind != Kind::QuickScan);
+    let paths: std::collections::BTreeSet<&str> = known
+        .flat_map(|e| e.path.iter().chain(&e.sources))
+        .chain(entries.iter().flat_map(|e| &e.items).map(|i| &i.path))
+        .map(String::as_str)
+        .collect();
+    paths
+        .into_iter()
+        .filter(|p| matches!(std::fs::symlink_metadata(p), Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)))
+        .map(String::from)
+        .collect()
+}
+
+// Off the window's thread: it looks at the disk.
+#[tauri::command(async)]
 fn history(st: St) -> Result<HistoryView, String> {
     let items = repair::quarantine(&st.data).and_then(|q| q.list()).unwrap_or_default();
     let groups = st.machine.groups();
-    let h = st.history.lock().map_err(|e| e.to_string())?;
-    let entries: Vec<EntryView> = h
-        .entries
+    // A copy: a slow drive must not hold up whoever records something meanwhile.
+    let all = st.history.lock().map_err(|e| e.to_string())?.entries.clone();
+    let entries: Vec<EntryView> = all
         .iter()
         .map(|e| {
             let can_undo = !e.undone
@@ -499,8 +542,7 @@ fn history(st: St) -> Result<HistoryView, String> {
         .collect();
     // Quarantine items the journal made (originals of a repair, clean copies taken back by an
     // undo) belong to their history row, not to the "other" list.
-    let mut known: Vec<String> = h
-        .entries
+    let mut known: Vec<String> = all
         .iter()
         .filter_map(|e| match &e.undo {
             Some(Undo::Quarantine { id }) => Some(id.clone()),
@@ -524,7 +566,7 @@ fn history(st: St) -> Result<HistoryView, String> {
         .into_iter()
         .filter(|i| !known.contains(&i.id) && !created.iter().any(|(p, sha)| *p == i.original_path && sha.eq_ignore_ascii_case(&i.sha256)))
         .collect();
-    Ok(HistoryView { entries, other_quarantine })
+    Ok(HistoryView { entries, other_quarantine, missing: missing(&all) })
 }
 
 /// What a scan walks: the usual places, every drive, or one folder the user picked.
@@ -640,21 +682,19 @@ fn start_scan(app: AppHandle, scope: Scope) -> Result<(), String> {
             send_detection(&a, &h.report.sha256, top.map(|f| f.rule.clone()));
         }
         st.record(Entry {
-            id: util::new_id(),
             at: result.at,
-            kind: Kind::QuickScan,
             // "" for the quick scan (older entries have it too), else `full` / `folder`.
-            name: if label == "quick" { String::new() } else { label.to_string() },
             path: folder.as_ref().and_then(|d| d.first()).map(|d| d.to_string_lossy().into_owned()),
-            verdict: result.hits.iter().filter_map(|h| h.report.verdict).max(),
-            family: None,
+            verdict: result.hits.iter().filter_map(|h| quick::shown_verdict(&h.report)).max(),
             files: Some(result.files_seen),
             hits: Some(result.hits.len() as u64),
-            undo: None,
-            undone: false,
             stopped: result.stopped,
+            unchecked: result.unchecked.min(u32::MAX as u64) as u32,
+            partly: result.partly.min(u32::MAX as u64) as u32,
+            started: Some(result.started),
             folders: folder.map(|d| d.len() as u32).unwrap_or(0),
             items: result.hits.iter().take(history::MAX_ITEMS).map(hit_item).collect(),
+            ..Entry::new(Kind::QuickScan, if label == "quick" { String::new() } else { label.to_string() })
         });
         st.quick_running.store(false, Ordering::SeqCst);
         let _ = a.emit("quick-done", &result);
@@ -673,8 +713,8 @@ fn hit_item(h: &ScanResult) -> HitItem {
     }
 }
 
-/// "Kiểm tra lại" on a file an earlier quick scan found. The window may only name a path that
-/// scan recorded; that path is then allowed for `scan_file` like a file the user picked.
+/// "Kiểm tra lại" on a file found earlier. The window may only name a path that history entry
+/// recorded; that path is then allowed for `scan_file` like a file the user picked.
 #[tauri::command]
 fn recheck_hit(st: St, entry_id: String, path: String) -> Result<(), String> {
     let listed = st
@@ -683,7 +723,7 @@ fn recheck_hit(st: St, entry_id: String, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .entries
         .iter()
-        .any(|e| e.id == entry_id && e.kind == Kind::QuickScan && e.items.iter().any(|i| i.path == path));
+        .any(|e| e.id == entry_id && e.names(&path));
     if !listed {
         return Err("not_allowed".into());
     }
@@ -738,20 +778,9 @@ async fn fix_health(app: AppHandle, fix: machine::FixId) -> Result<genra_av_mach
     let st = app.state::<AppState>();
     if report.outcome == genra_av_machine::repair::Outcome::Done && report.steps.iter().any(|s| s.state == genra_av_machine::repair::StepState::Done) {
         st.record(Entry {
-            id: util::new_id(),
-            at: util::now(),
-            kind: Kind::Fix,
-            name: String::new(),
-            path: None,
-            verdict: None,
             family: serde_json::to_value(fix).ok().and_then(|v| v.as_str().map(String::from)),
-            files: None,
-            hits: None,
             undo: Some(Undo::Group { id: report.group_id.clone() }),
-            undone: false,
-            stopped: false,
-            folders: 0,
-            items: Vec::new(),
+            ..Entry::new(Kind::Fix, String::new())
         });
     }
     st.invalidate_overview();
@@ -776,20 +805,8 @@ async fn disable_startup(app: AppHandle, id: String) -> Result<genra_av_machine:
     .map_err(|e| e.to_string())??;
     if report.outcome == genra_av_machine::repair::Outcome::Done {
         st.record(Entry {
-            id: util::new_id(),
-            at: util::now(),
-            kind: Kind::StartupOff,
-            name,
-            path: None,
-            verdict: None,
-            family: None,
-            files: None,
-            hits: None,
             undo: Some(Undo::Group { id: report.group_id.clone() }),
-            undone: false,
-            stopped: false,
-            folders: 0,
-            items: Vec::new(),
+            ..Entry::new(Kind::StartupOff, name)
         });
     }
     st.invalidate_overview();
@@ -1009,12 +1026,13 @@ async fn report_false_positive(st: State<'_, AppState>, sha256: String, rule_id:
     post_report(&st.data, "false_positive", &sha256, rule_id, note).await
 }
 
-/// "Đừng báo tệp này nữa": the file's content as it is now is left alone from here on.
+/// "Bỏ qua, đừng báo nữa": the file's content as it is now is left alone from here on.
 #[tauri::command]
 async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Result<(), String> {
     let st = app.state::<AppState>();
     let p = st.allowed(&path)?;
     let rules = st.rules();
+    let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let size = std::fs::metadata(&p).map_err(|e| format!("read: {e}"))?.len();
         // Judged without the trust list: a file already on it must not look harmless here.
@@ -1029,10 +1047,20 @@ async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Res
         if !trusted::may_trust(&p, &report) {
             return Err("malware".into());
         }
-        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))
+        trusted::add(&report.sha256, &util::file_name(&p), report.sure()).map_err(|e| format!("{e:#}"))?;
+        if let Ok(mut h) = a.state::<AppState>().history.lock() {
+            let _ = h.settle(&path);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// How many files wait for the user, as the window counts them: shown on the tray icon.
+#[tauri::command]
+fn set_waiting(app: AppHandle, n: usize) {
+    tray::set_waiting(&app, n);
 }
 
 #[tauri::command]
@@ -1158,8 +1186,10 @@ pub fn run() {
             }
             if let Some(p) = shell::file_arg(&argv, &cwd)
                 && let Some(st) = app.try_state::<AppState>() {
-                    st.allow(&p);
-                    let _ = app.emit("open-path", p.to_string_lossy().into_owned());
+                    if let Ok(mut o) = st.opened.lock() {
+                        o.push(p);
+                    }
+                    let _ = app.emit("opened", ());
                 }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -1186,6 +1216,7 @@ pub fn run() {
                 guard: Mutex::new(guard::Status::default()),
                 lang: Mutex::new("vi".into()),
                 lookup: lookup::Cache::default(),
+                opened: Mutex::new(std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_file()).into_iter().collect()),
                 settings: Mutex::new(settings),
                 quick_running: AtomicBool::new(false),
                 quick_stop: AtomicBool::new(false),
@@ -1199,6 +1230,7 @@ pub fn run() {
             app.manage(state);
             #[cfg(debug_assertions)]
             e2e_script(app.handle());
+            notify::setup(app.handle());
             guard::start(app.handle().clone());
             if let Err(e) = tray::setup(app.handle()) {
                 eprintln!("tray: {e}");
@@ -1247,7 +1279,7 @@ pub fn run() {
             check_update,
             install_update,
             rules_info,
-            launch_path,
+            take_opened,
             pick_file,
             scan_file,
             plan_repair,
@@ -1282,7 +1314,8 @@ pub fn run() {
             report_false_positive,
             trust_file,
             trusted_files,
-            untrust_file
+            untrust_file,
+            set_waiting
         ])
         .build(tauri::generate_context!())
         .expect("error while building Genra AV")
@@ -1294,4 +1327,18 @@ pub fn run() {
             }
             let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_found_files_that_are_gone_are_missing() {
+        let here = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let check = |path: &str, verdict| Entry { path: Some(path.into()), verdict, ..Entry::new(Kind::Check, "x") };
+        let sus = Some(Severity::Suspicious);
+        let gone = "/genra-test/gone.exe";
+        assert_eq!(missing(&[check(&here, sus), check(gone, sus), check("/genra-test/clean.txt", None)]), [gone]);
+    }
 }

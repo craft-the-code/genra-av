@@ -141,15 +141,13 @@ fn scan_one(app: Option<&AppHandle>, path: &Path, rules: &Loaded) -> Option<Scan
     if !meta.is_file() {
         return None;
     }
-    let name = crate::util::file_name(path);
     let report = crate::quick::scan_path(path, meta.len(), rules).ok()?;
     let report = crate::quick::checked_quiet(report, path, rules);
     let mut report = report;
     if let Some(st) = app.and_then(|a| a.try_state::<crate::AppState>()) {
         st.look_up(&mut report);
     }
-    let hash_only = crate::quick::hash_only(&report);
-    Some(ScanResult { name, path: path.to_string_lossy().into_owned(), size: meta.len(), hash_only, report })
+    Some(ScanResult::new(path, meta.len(), report))
 }
 
 fn is_hit(r: &ScanResult) -> bool {
@@ -187,10 +185,10 @@ fn notification(lang: &str, hit: &ScanResult, place: &str) -> (String, String) {
     let malware = hit.report.verdict == Some(Severity::Malware) && !hit.hash_only;
     if lang == "en" {
         let title = if malware { "Genra AV found malware" } else { "Genra AV found a suspicious file" };
-        (title.into(), format!("{} in {place}. Open Genra AV to clean it or move it aside.", hit.name))
+        (title.into(), format!("{} in {place}. Click here to look at it.", hit.name))
     } else {
         let title = if malware { "Genra AV tìm thấy mã độc" } else { "Genra AV thấy một tệp đáng ngờ" };
-        (title.into(), format!("{} trong {place}. Mở Genra AV để dọn hoặc cách ly.", hit.name))
+        (title.into(), format!("{} trong {place}. Bấm vào đây để xem.", hit.name))
     }
 }
 
@@ -227,14 +225,13 @@ fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&
     if should_block(&hit) {
         let rules = st.rules();
         match crate::repair::quarantine_file(&st.data, &rules, Path::new(&hit.path), Some(&hit.report.sha256)) {
-            Ok(item) => {
-                let name = crate::record_quarantine(&st, &item);
+            Ok((item, verdict)) => {
+                let name = crate::record_quarantine(&st, &item, verdict);
                 let lang = st.lang();
                 let place = place(&lang);
                 if told.first(&hit.path, &hit.report.sha256, Instant::now()) {
                     let (title, body) = blocked_notification(&lang, &name, &place);
-                    use tauri_plugin_notification::NotificationExt;
-                    let _ = app.notification().builder().title(title).body(body).show();
+                    crate::notify::show(app, title, body, crate::notify::Opens::Window);
                 }
                 let _ = app.emit("guard-blocked", Blocked { name, place });
                 return;
@@ -248,10 +245,7 @@ fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&
     }
     let lang = st.lang();
     let (title, body) = notification(&lang, &hit, &place(&lang));
-    {
-        use tauri_plugin_notification::NotificationExt;
-        let _ = app.notification().builder().title(title).body(body).show();
-    }
+    crate::notify::show(app, title, body, crate::notify::Opens::File(hit.path.clone()));
     crate::record_check(app, &hit);
     let _ = app.emit("guard-hit", &hit);
 }
@@ -452,7 +446,7 @@ mod tests {
                 auto_quarantine: auto,
             });
             report.verdict = Some(Severity::Malware);
-            ScanResult { name: name.into(), path: format!("/tmp/{name}"), size: 10, hash_only: false, report }
+            ScanResult::new(Path::new(&format!("/tmp/{name}")), 10, report)
         };
         assert!(should_block(&hit("setup.exe", true)));
         assert!(should_block(&hit("invoice.js", true)));

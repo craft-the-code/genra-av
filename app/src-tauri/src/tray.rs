@@ -3,9 +3,11 @@
 //! starts Genra hidden at login (`--hidden`), so the guard runs without anyone opening it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// The argument the login item passes: start in the tray, window hidden.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -15,6 +17,11 @@ pub const LOGIN_NAME: &str = "Genra AV";
 
 /// The tray menu's items, kept to relabel them when the window's language changes.
 pub struct Items {
+    menu: Menu<Wry>,
+    /// "Xem 2 tệp cần xử lý", in the menu only while files wait.
+    view: MenuItem<Wry>,
+    /// Files waiting for the user, as the window counted them.
+    waiting: Mutex<usize>,
     open: MenuItem<Wry>,
     quit: MenuItem<Wry>,
     /// The "still guarding in the tray" note was shown this session.
@@ -27,6 +34,63 @@ fn labels(lang: &str) -> (&'static str, &'static str) {
     } else {
         ("Mở Genra AV", "Thoát Genra AV")
     }
+}
+
+fn view_label(lang: &str, n: usize) -> String {
+    if lang == "en" { format!("Look at {n} file(s)") } else { format!("Xem {n} tệp cần xử lý") }
+}
+
+/// The icon with the brand's red dot at the bottom right (`assets/brand/tray-alert.svg`), and a clear
+/// ring around it so that it is seen on the shield, also where macOS paints the icon in one colour.
+fn with_dot(icon: &Image) -> Image<'static> {
+    let (w, h) = (icon.width(), icon.height());
+    let mut px = icon.rgba().to_vec();
+    let r = w.min(h) as f32 * 0.24;
+    let (cx, cy) = (w as f32 - r, h as f32 - r);
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let i = ((y * w + x) * 4) as usize;
+            if d <= r {
+                px[i..i + 4].copy_from_slice(&[0xE5, 0x48, 0x4D, 0xFF]);
+            } else if d <= r * 1.3 {
+                px[i + 3] = 0;
+            }
+        }
+    }
+    Image::new_owned(px, w, h)
+}
+
+/// The menu bar wants a black template image that macOS tints; elsewhere the app icon.
+fn icon(app: &AppHandle) -> Option<Image<'static>> {
+    if cfg!(target_os = "macos") {
+        Some(tauri::include_image!("icons/tray-template.png"))
+    } else {
+        app.default_window_icon().map(|i| i.clone().to_owned())
+    }
+}
+
+/// `n` files wait for the user: the icon gets its dot, the menu a way to them, until none is left.
+/// A notification is gone in seconds; this stays.
+pub fn set_waiting(app: &AppHandle, n: usize) {
+    let Some(items) = app.try_state::<Items>() else { return };
+    let before = items.waiting.lock().map(|mut w| std::mem::replace(&mut *w, n)).unwrap_or(0);
+    let lang = app.state::<crate::AppState>().lang();
+    let _ = items.view.set_text(view_label(&lang, n));
+    if (n > 0) == (before > 0) {
+        return;
+    }
+    let _ = if n > 0 { items.menu.prepend(&items.view) } else { items.menu.remove(&items.view) };
+    if let Some(tray) = app.tray_by_id("main") {
+        let i = icon(app).map(|i| if n > 0 { with_dot(&i) } else { i });
+        let _ = if cfg!(target_os = "macos") { tray.set_icon_templated(i) } else { tray.set_icon(i) };
+    }
+}
+
+/// Brings the window up on what waits: the file at `path`, or the first one.
+pub fn look(app: &AppHandle, path: Option<String>) {
+    show(app);
+    let _ = app.emit("look", path);
 }
 
 /// Shows, unminimizes and focuses the main window.
@@ -42,6 +106,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let (o, q) = labels("vi");
     let open = MenuItem::with_id(app, "open", o, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", q, true, None::<&str>)?;
+    let view = MenuItem::with_id(app, "view", "", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let mut b = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -49,6 +114,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("Genra AV")
         .on_menu_event(|app, e| match e.id().as_ref() {
             "open" => show(app),
+            "view" => look(app, None),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -57,14 +123,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 show(tray.app_handle());
             }
         });
-    // The menu bar wants a black template image that macOS tints; elsewhere the app icon.
-    if cfg!(target_os = "macos") {
-        b = b.icon_templated(tauri::include_image!("icons/tray-template.png"));
-    } else if let Some(i) = app.default_window_icon() {
-        b = b.icon(i.clone());
+    if let Some(i) = icon(app) {
+        b = if cfg!(target_os = "macos") { b.icon_templated(i) } else { b.icon(i) };
     }
     b.build(app)?;
-    app.manage(Items { open, quit, told: AtomicBool::new(false) });
+    app.manage(Items { menu, view, waiting: Mutex::new(0), open, quit, told: AtomicBool::new(false) });
     Ok(())
 }
 
@@ -74,6 +137,8 @@ pub fn relabel(app: &AppHandle, lang: &str) {
         let (o, q) = labels(lang);
         let _ = items.open.set_text(o);
         let _ = items.quit.set_text(q);
+        let n = items.waiting.lock().map(|w| *w).unwrap_or(0);
+        let _ = items.view.set_text(view_label(lang, n));
     }
 }
 
@@ -96,8 +161,7 @@ pub fn on_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
             } else {
                 ("Genra AV vẫn đang canh gác", "Genra tiếp tục kiểm tra tệp mới trong Downloads, Zalo và USB. Thoát từ biểu tượng ở khay.")
             };
-            use tauri_plugin_notification::NotificationExt;
-            let _ = app.notification().builder().title(title).body(body).show();
+            crate::notify::show(app, title, body, crate::notify::Opens::Window);
         }
 }
 
@@ -138,5 +202,19 @@ mod tests {
     fn labels() {
         assert_eq!(super::labels("vi"), ("Mở Genra AV", "Thoát Genra AV"));
         assert_eq!(super::labels("en").0, "Open Genra AV");
+        assert_eq!(super::view_label("vi", 2), "Xem 2 tệp cần xử lý");
+    }
+
+    #[test]
+    fn the_dot_is_drawn_in_its_corner_only() {
+        for (w, h) in [(32u32, 32u32), (38, 44)] {
+            let plain = tauri::image::Image::new_owned([10, 20, 30, 255].repeat((w * h) as usize), w, h);
+            let dotted = super::with_dot(&plain);
+            let at = |x: u32, y: u32| dotted.rgba()[((y * w + x) * 4) as usize..][..4].to_vec();
+            assert_eq!((dotted.width(), dotted.height()), (w, h));
+            assert_eq!(at(w - 6, h - 6), [0xE5, 0x48, 0x4D, 0xFF]);
+            assert_eq!(at(2, 2), [10, 20, 30, 255]);
+            assert!(dotted.rgba().chunks(4).any(|p| p[3] == 0), "a clear ring sets the dot off");
+        }
     }
 }

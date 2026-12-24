@@ -19,7 +19,9 @@ export interface Report {
   verdict: Severity | null;
   allowed: boolean;
 }
-export interface ScanResult { name: string; path: string; size: number; hash_only: boolean; report: Report }
+export interface ScanResult { name: string; path: string; size: number; hash_only: boolean; not_checked: Note[]; report: Report }
+/** Something Genra could not look at in a file, in both languages. */
+export interface Note { vi: string; en: string }
 export interface RulesInfo {
   version: number;
   published: string;
@@ -71,6 +73,10 @@ export type RepairDone = {
   xlstart: string[];
   cleaned: CleanedView[];
   skipped: number;
+  /** What became of the file itself, from its own step. */
+  fate: "cleaned" | "moved" | "left";
+  /** Where every file dealt with was found. */
+  dealt: string[];
   machine: { stopped: number; startup: number; unlocked: number; shown: number; left: number };
   verified: boolean;
   report: RunReport;
@@ -82,19 +88,22 @@ export interface ExcelStatus { running: boolean; open_documents: string[] }
 export interface Quarantined { id: string; name: string }
 
 export type Undo = { type: "quarantine"; id: string } | { type: "group"; id: string };
-export type EntryKind = "check" | "quick_scan" | "quarantine" | "repair" | "fix" | "startup_off";
+export type EntryKind = "check" | "quick_scan" | "quarantine" | "repair" | "fix" | "startup_off" | "unfinished";
 export interface Entry {
   id: string;
   at: number;
   kind: EntryKind;
   name: string;
   path?: string;
+  /** Repair: where the files it dealt with were found (`path` is the clean copy). */
+  sources?: string[];
   verdict?: Severity;
   family?: string;
   files?: number;
   hits?: number;
   undo?: Undo;
   undone: boolean;
+  undone_at?: number;
   can_undo: boolean;
   /** Quick scan: the files it found. */
   items?: HitItem[];
@@ -102,13 +111,25 @@ export interface Entry {
   stopped?: boolean;
   /** Folder scan: how many folders (`path` is the first). */
   folders?: number;
+  /** Files and folders a scan could not check; 1 for a checked file with a part not looked at. */
+  unchecked?: number;
+  /** Scan: files read with a part nobody could look at. */
+  partly?: number;
+  /** Scan: when it began. */
+  started?: number;
+  /** Files this entry found or brought back that the user chose to ignore since. */
+  ignored?: string[];
+  /** Repair: the file itself is still there. */
+  left?: boolean;
 }
-export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean }
+export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean; }
 export interface QuarantineItem { id: string; original_path: string; sha256: string; size: number; reason: string; quarantined_at: number }
-export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[] }
+export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[]; /** Found files that are no longer where they were. */ missing: string[] }
 
 export interface Progress { phase: "walking" | "waiting" | "defender"; folder: string; files: number }
-export interface QuickResult { at: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; roots: string[]; hits: ScanResult[] }
+/** A file or folder a scan met and could not check. */
+export interface Unchecked { path: string; why: "folder" | "unreadable" | "too_large" | "timeout" | "partly" }
+export interface QuickResult { at: number; started: number; partly: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; unchecked: number; unchecked_items: Unchecked[]; roots: string[]; hits: ScanResult[] }
 
 export type HealthStatus = "ok" | "warn" | "bad" | "unknown";
 export interface HealthItem {
@@ -149,7 +170,8 @@ export interface GuardUsb { drive: string; done: boolean; hits: number }
 export interface ShellMenu { supported: boolean; on: boolean; error: string | null }
 
 export const rulesInfo = () => invoke<RulesInfo>("rules_info");
-export const launchPath = () => invoke<string | null>("launch_path");
+/** Files Explorer asked Genra to check and the window has not taken yet, each given once. */
+export const takeOpened = () => invoke<string[]>("take_opened");
 export const pickFile = () => invoke<string | null>("pick_file");
 export const scanFile = (path: string) => invoke<ScanResult>("scan_file", { path });
 /** One step "Dọn sạch giúp tôi" will take, computed before the press. */
@@ -201,10 +223,13 @@ export const onQuickDone = (f: (r: QuickResult) => void): Promise<UnlistenFn> =>
 export const onRepairProgress = (f: (p: RepairProgress) => void): Promise<UnlistenFn> =>
   listen<RepairProgress>("repair-progress", (e) => f(e.payload));
 export const onRulesChanged = (f: () => void): Promise<UnlistenFn> => listen("rules-changed", () => f());
-/** A file sent to the running Genra ("Kiểm tra bằng Genra AV" while the window is open). */
-export const onOpenPath = (f: (path: string) => void): Promise<UnlistenFn> => listen<string>("open-path", (e) => f(e.payload));
+/** A file waits in `takeOpened` ("Kiểm tra bằng Genra AV" while Genra runs). */
+export const onOpened = (f: () => void): Promise<UnlistenFn> => listen("opened", () => f());
 export const onGuardHit = (f: (r: ScanResult) => void): Promise<UnlistenFn> => listen<ScanResult>("guard-hit", (e) => f(e.payload));
 export const onGuardStatus = (f: (s: GuardStatus) => void): Promise<UnlistenFn> => listen<GuardStatus>("guard-status", (e) => f(e.payload));
+/** A notification or the tray menu leads to a file: this one, or the first that waits. */
+export const onLook = (f: (path: string | null) => void): Promise<UnlistenFn> => listen<string | null>("look", (e) => f(e.payload));
+export const setWaiting = (n: number) => invoke<void>("set_waiting", { n });
 export interface GuardBlocked { name: string; place: string }
 export const onGuardBlocked = (f: (b: GuardBlocked) => void): Promise<UnlistenFn> => listen<GuardBlocked>("guard-blocked", (e) => f(e.payload));
 export const onGuardUsb = (f: (u: GuardUsb) => void): Promise<UnlistenFn> => listen<GuardUsb>("guard-usb", (e) => f(e.payload));
