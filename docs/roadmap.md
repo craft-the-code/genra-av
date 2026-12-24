@@ -79,7 +79,7 @@ The first list of 11, all built by 24/12:
 - [x] Beyond the list: scans on several threads and padded giants (#60); trusting a file and plain
       advice (#61).
 - [x] Two independent reviews of the whole stack, fixed in #63.
-- [ ] 11. 0.5.0: notes and version ready; Hoan tags after pushing the two workflow patches.
+- [x] 11. 0.5.0: notes, version and date ready (24/12); Hoan tags once `windows-installers` has built.
 
 The whole clean corpus was scanned for the first time on 24/12: 102,117 files from 124 of 126 sources.
 UniKey, UltraViewer and WinRAR are clean. Three everyday installers were flagged and fixed (Node.js,
