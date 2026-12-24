@@ -56,8 +56,6 @@
   "band.previous.text": "Quét lại để xem và dọn. Tệp đã kiểm tra rồi sẽ không phải đọc lại.",
   "hits.title": "Tệp tìm thấy ({n})",
   "hits.open": "Xem",
-  "hits.recheck": "Kiểm tra lại",
-  "band.previous.listed": "Danh sách tệp ở bên dưới. Kiểm tra lại từng tệp, hoặc quét lại cả máy.",
   "band.error": "Chưa quét được: {detail}",
   "history.title": "Lịch sử & hoàn tác",
   "history.empty": "Chưa có gì. Mỗi lần Genra kiểm tra, cách ly hay dọn một tệp sẽ ghi ở đây, kèm nút hoàn tác.",
@@ -433,5 +431,9 @@
   "welcome.autostart": "Mở cùng máy và chạy ở khay hệ thống. Đóng cửa sổ thì Genra vẫn canh gác.",
   "welcome.private": "Đọc tệp ngay trên máy, không gửi tệp của bạn cho Genra.",
   "welcome.ok": "Đã hiểu",
-  "welcome.change": "Đổi trong Cài đặt"
+  "welcome.change": "Đổi trong Cài đặt",
+  "band.partly": "{n} tệp chỉ xem được một phần.",
+  "unchecked.partly": "Có mật khẩu hoặc chỉ xem được một phần",
+  "history.left": "Tệp vẫn còn, cần khởi động lại máy rồi dọn tiếp",
+  "list.folder.waits": "Thư mục: chưa quét, vì Genra đang quét chỗ khác"
 }

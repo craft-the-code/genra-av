@@ -210,6 +210,8 @@ h3 { font-size: 17px; line-height: 24px; font-weight: 700; margin: 0; }
 .result > .icon, .result > .lucide { width: 64px; height: 64px; }
 .result.info > .lucide { color: var(--primary-text); width: 48px; height: 48px; margin: 8px; }
 .result-body > * + * { margin-top: 16px; }
+.result-body { min-width: 0; }
+.result-head { overflow-wrap: anywhere; }
 .result-head p { margin: 4px 0 0; color: var(--text-muted); }
 .status-word { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12px; line-height: 16px; letter-spacing: .5px; text-transform: uppercase; }
 .status-word.ok { color: var(--success); }
@@ -390,7 +392,9 @@ legend { font-size: 17px; line-height: 24px; font-weight: 700; padding: 0; margi
 
 /* Mock 1: a dot on "Máy của bạn" while something there needs the user. */
 .nav-item { position: relative; }
-.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger, #d92d20); margin-left: auto; flex: none; }
+.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--icon-warn); margin-left: auto; flex: none; }
+
+.nav-dot.bad { background: var(--icon-bad); }
 
 /* Mock 2: three numbers under the band. */
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
@@ -421,3 +425,7 @@ legend { font-size: 17px; line-height: 24px; font-weight: 700; padding: 0; margi
 .tech summary { cursor: pointer; width: max-content; }
 .tech code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 .welcome-actions { margin-top: 14px; }
+.fname { display: flex; }
+.fname > span { white-space: pre; }
+.fname > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fname > span:last-child { flex: none; }

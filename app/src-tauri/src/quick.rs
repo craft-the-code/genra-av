@@ -29,6 +29,8 @@ pub struct Progress {
 #[derive(Debug, Serialize)]
 pub struct QuickResult {
     pub at: i64,
+    /// When it began: what was done to a file since then is newer than what the scan says of it.
+    pub started: i64,
     /// `quick`, `full` or `folder`.
     pub scope: &'static str,
     /// The user pressed "Dừng": the result covers only what was walked.
@@ -39,6 +41,8 @@ pub struct QuickResult {
     /// Files and folders the scan met and could not check, and the first of them by name.
     pub unchecked: u64,
     pub unchecked_items: Vec<Unchecked>,
+    /// Files read with a part nobody could look at (a password, a damaged archive).
+    pub partly: u64,
     pub roots: Vec<String>,
     pub hits: Vec<ScanResult>,
 }
@@ -81,6 +85,12 @@ pub fn hash_only(r: &genra_av_core::Report) -> bool {
     !serious.is_empty() && serious.iter().all(|f| f.rule.starts_with("hash.") && !f.auto_quarantine)
 }
 
+/// The verdict in the window's words: malware only when Genra is sure, not for public lists alone.
+pub fn shown_verdict(r: &genra_av_core::Report) -> Option<Severity> {
+    let v = r.verdict.filter(|v| *v >= Severity::Suspicious)?;
+    Some(if v == Severity::Malware && !hash_only(r) { v } else { Severity::Suspicious })
+}
+
 /// The report as the app acts on it: scanned, then the safety rails (a validly signed program is
 /// never quarantined on a hash match alone), then Windows Defender's opinion when Genra calls
 /// the file suspicious (ADR 0004, layer 4).
@@ -117,6 +127,7 @@ static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) -> QuickResult {
     let _one = JOB.lock().unwrap_or_else(|p| p.into_inner());
+    let started = crate::util::now();
     let roots = job.roots;
     let cache_path = data.join("scan-cache.json");
     let mut ctx = scanner::Context::new(Some(&rules.pack), Some(&rules.reputation), Cache::load(&cache_path));
@@ -144,6 +155,7 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
         total.files_cached += s.files_cached + s.files_rechecked;
         total.hits.extend(s.hits);
         total.unchecked += s.unchecked;
+        total.partly += s.partly;
         total.unchecked_items.extend(s.unchecked_items);
         stopped = s.stopped;
     }
@@ -170,12 +182,14 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
         .collect();
     QuickResult {
         at: crate::util::now(),
+        started,
         scope: job.scope,
         stopped,
         files_seen: total.files_seen,
         files_read: total.files_read,
         files_cached: total.files_cached,
         unchecked: total.unchecked,
+        partly: total.partly,
         unchecked_items: total.unchecked_items,
         roots: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
         hits,

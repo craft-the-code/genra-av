@@ -76,6 +76,18 @@ pub struct Entry {
     pub undo: Option<Undo>,
     #[serde(default)]
     pub undone: bool,
+    /// Scan: when it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    /// Checked or taken back file: the user chose to ignore what was found.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    /// Repair: the file itself is still there (Windows would not let go of it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+    /// Scan: files read with a part nobody could look at.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub partly: u32,
     /// Quick scan: stopped part way, so it saw only some of the computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
@@ -111,6 +123,10 @@ impl Entry {
             hits: None,
             undo: None,
             undone: false,
+            started: None,
+            settled: false,
+            left: false,
+            partly: 0,
             stopped: false,
             folders: 0,
             items: Vec::new(),
@@ -135,7 +151,7 @@ impl History {
         self.entries.insert(0, e);
         while self.entries.len() > KEEP {
             // Checking many files at once must not push out an undo, or the last scan.
-            let i = self.entries.iter().rposition(|e| e.kind == Kind::Check).unwrap_or(self.entries.len() - 1);
+            let i = self.entries[1..].iter().rposition(|e| e.kind == Kind::Check).map_or(self.entries.len() - 1, |i| i + 1);
             self.entries.remove(i);
         }
         self.save()
@@ -152,6 +168,9 @@ impl History {
     pub fn settle(&mut self, path: &str) -> Result<()> {
         for i in self.entries.iter_mut().flat_map(|e| &mut e.items).filter(|i| i.path == path) {
             i.settled = true;
+        }
+        for e in self.entries.iter_mut().filter(|e| matches!(e.kind, Kind::Check | Kind::Quarantine) && e.path.as_deref() == Some(path)) {
+            e.settled = true;
         }
         self.save()
     }
@@ -193,6 +212,9 @@ mod tests {
         assert_eq!(h.entries.len(), KEEP);
         assert_eq!(h.entries[0].name, "newest");
         assert!(h.entries.iter().any(|e| e.kind == Kind::Repair));
+        h.entries.iter_mut().for_each(|e| e.kind = Kind::Fix);
+        h.push(Entry::new(Kind::Check, "only check")).unwrap();
+        assert_eq!((h.entries.len(), h.entries[0].name.as_str()), (KEEP, "only check"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

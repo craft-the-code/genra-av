@@ -56,8 +56,6 @@
   "band.previous.text": "Scan again to see and clean them. Files already checked are not read again.",
   "hits.title": "Files found ({n})",
   "hits.open": "View",
-  "hits.recheck": "Check again",
-  "band.previous.listed": "The files are listed below. Check each one again, or scan the whole computer again.",
   "band.error": "Could not scan: {detail}",
   "history.title": "History & undo",
   "history.empty": "Nothing yet. Every file Genra checks, moves aside or cleans is listed here, with its undo.",
@@ -433,5 +431,9 @@
   "welcome.autostart": "Starts with the computer and runs in the system tray. Closing the window keeps the guard on.",
   "welcome.private": "Reads files on this computer; your files are never sent to Genra.",
   "welcome.ok": "Got it",
-  "welcome.change": "Change this in Settings"
+  "welcome.change": "Change this in Settings",
+  "band.partly": "{n} file(s) could only be looked at in part.",
+  "unchecked.partly": "Password-protected, or only partly readable",
+  "history.left": "The file is still there: restart the computer, then clean it again",
+  "list.folder.waits": "A folder: not scanned yet, Genra is scanning somewhere else"
 }

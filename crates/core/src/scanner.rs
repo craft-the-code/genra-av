@@ -28,6 +28,9 @@ struct Entry {
     mtime_secs: u64,
     mtime_nanos: u32,
     verdict: Option<Severity>,
+    /// A part of it could not be looked at: said again at every scan, not only the first.
+    #[serde(default)]
+    partly: bool,
     sha256: String,
     rules: String,
     hashes: String,
@@ -76,7 +79,7 @@ pub struct Hit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unchecked {
     pub path: PathBuf,
-    /// `folder` (could not be listed), `unreadable`, `too_large` or `timeout`.
+    /// `folder` (could not be listed), `unreadable`, `too_large`, `timeout` or `partly`.
     pub why: &'static str,
 }
 
@@ -96,6 +99,9 @@ pub struct Summary {
     pub unchecked: u64,
     /// The first [`MAX_UNCHECKED`] of them, to name.
     pub unchecked_items: Vec<Unchecked>,
+    /// Files read, but with a part nobody could look at (a password, a damaged archive); named in
+    /// `unchecked_items` too, as `partly`.
+    pub partly: u64,
     pub hits: Vec<Hit>,
     /// The walk ended early because [`Walk::stop`] was set.
     pub stopped: bool,
@@ -108,6 +114,15 @@ impl Summary {
             return;
         }
         self.unchecked += 1;
+        self.name(path, why);
+    }
+
+    fn partly_checked(&mut self, path: &Path) {
+        self.partly += 1;
+        self.name(path, "partly");
+    }
+
+    fn name(&mut self, path: &Path, why: &'static str) {
         if self.unchecked_items.len() < MAX_UNCHECKED {
             self.unchecked_items.push(Unchecked { path: path.to_path_buf(), why });
         }
@@ -183,11 +198,17 @@ fn check_cache(ctx: &mut Context, path: &Path, summary: &mut Summary) -> Option<
         if unchanged && was_clean && e.rules == ctx.rules_fp {
             if e.hashes == ctx.hashes_fp {
                 summary.files_cached += 1;
+                if e.partly {
+                    summary.partly_checked(path);
+                }
                 return None;
             }
             if ctx.reputation.and_then(|r| r.lookup(&e.sha256)).is_none() {
                 e.hashes = ctx.hashes_fp.clone();
                 summary.files_rechecked += 1;
+                if e.partly {
+                    summary.partly_checked(path);
+                }
                 return None;
             }
             // Newly listed: read it again to build the full report.
@@ -221,6 +242,10 @@ fn record(ctx: &mut Context, job: Job, report: Option<Report>, summary: &mut Sum
         // Not remembered as clean: the next scan tries again.
         ctx.cache.entries.remove(&job.key);
     } else {
+        let partly = report.not_checked().next().is_some();
+        if partly && report.verdict.is_none_or(|v| v < Severity::Suspicious) {
+            summary.partly_checked(&job.path);
+        }
         ctx.cache.entries.insert(
             job.key,
             Entry {
@@ -228,6 +253,7 @@ fn record(ctx: &mut Context, job: Job, report: Option<Report>, summary: &mut Sum
                 mtime_secs: job.mtime_secs,
                 mtime_nanos: job.mtime_nanos,
                 verdict: report.verdict,
+                partly,
                 sha256: report.sha256.clone(),
                 rules: ctx.rules_fp.clone(),
                 hashes: ctx.hashes_fp.clone(),
@@ -468,6 +494,20 @@ mod tests {
                 why.sort_unstable();
                 assert_eq!((s.unchecked, why), (3, vec!["folder", "too_large", "unreadable"]));
             }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_locked_file_is_said_at_every_scan() {
+        let root = tmp("partly");
+        let mut c = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        std::io::Write::write_all(&mut c.create_stream("/EncryptedPackage").unwrap(), &[7u8; 600]).unwrap();
+        std::fs::write(root.join("luong.xlsx"), c.into_inner().into_inner()).unwrap();
+        let mut ctx = Context::new(None, None, Cache::default());
+        for cached in [0, 1] {
+            let s = walk(&mut ctx, std::slice::from_ref(&root), |_| {});
+            assert_eq!((s.files_cached, s.partly, s.unchecked, s.unchecked_items[0].why), (cached, 1, 0, "partly"));
         }
         let _ = std::fs::remove_dir_all(&root);
     }

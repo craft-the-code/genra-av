@@ -73,7 +73,11 @@ export type RepairDone = {
   xlstart: string[];
   cleaned: CleanedView[];
   skipped: number;
-  machine: { moved: number; stopped: number; startup: number; unlocked: number; shown: number; left: number };
+  /** What became of the file itself, from its own step. */
+  fate: "cleaned" | "moved" | "left";
+  /** Where every file dealt with was found. */
+  dealt: string[];
+  machine: { stopped: number; startup: number; unlocked: number; shown: number; left: number };
   verified: boolean;
   report: RunReport;
 };
@@ -108,15 +112,23 @@ export interface Entry {
   folders?: number;
   /** Files and folders a scan could not check; 1 for a checked file with a part not looked at. */
   unchecked?: number;
+  /** Scan: files read with a part nobody could look at. */
+  partly?: number;
+  /** Scan: when it began. */
+  started?: number;
+  /** Checked file: the user chose to ignore what was found. */
+  settled?: boolean;
+  /** Repair: the file itself is still there. */
+  left?: boolean;
 }
 export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean; /** The user chose to ignore it. */ settled?: boolean }
 export interface QuarantineItem { id: string; original_path: string; sha256: string; size: number; reason: string; quarantined_at: number }
-export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[] }
+export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[]; /** Found files that are no longer where they were. */ missing: string[] }
 
 export interface Progress { phase: "walking" | "waiting" | "defender"; folder: string; files: number }
 /** A file or folder a scan met and could not check. */
-export interface Unchecked { path: string; why: "folder" | "unreadable" | "too_large" | "timeout" }
-export interface QuickResult { at: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; unchecked: number; unchecked_items: Unchecked[]; roots: string[]; hits: ScanResult[] }
+export interface Unchecked { path: string; why: "folder" | "unreadable" | "too_large" | "timeout" | "partly" }
+export interface QuickResult { at: number; started: number; partly: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; unchecked: number; unchecked_items: Unchecked[]; roots: string[]; hits: ScanResult[] }
 
 export type HealthStatus = "ok" | "warn" | "bad" | "unknown";
 export interface HealthItem {

@@ -8,7 +8,8 @@ import type { Failure, QuickResult, RepairDone, RepairNeedsExcel, RepairNotDone,
 import { icon, line, mark, trigramPattern, type Tone } from "./icons";
 import { reason } from "./errors";
 import { morphChildren } from "./morph";
-import { asksBeforeRestore, attention, conclude, entryScope, isSure, repairKind, worstFirst, type ScanScope } from "./verdict";
+import { waitingFiles, type Waiting } from "./waiting";
+import { asksBeforeRestore, attention, conclude, entryScope, isSure, type ScanScope } from "./verdict";
 import { t, setLang, getLang, type Lang } from "./i18n";
 
 type Page = "overview" | "scan" | "machine" | "settings";
@@ -60,9 +61,11 @@ const state = {
   rules: null as api.RulesInfo | null,
   settings: { send_hashes: false, shell_menu: true } as api.Settings,
   shellMenu: null as api.ShellMenu | null,
-  /** "Canh gác" as Rust reports it, files it found this session (newest first), the last USB scan. */
+  /** "Canh gác" as Rust reports it, and the last USB scan. */
   guard: null as api.GuardStatus | null,
-  guardHits: [] as ScanResult[],
+  /** Full results of this session by path, for the files that wait (waiting.ts), and what was dealt with. */
+  live: new Map<string, { result: ScanResult; at: number; scan: boolean }>(),
+  done: new Map<string, number>(),
   guardUsb: null as api.GuardUsb | null,
   autostart: null as api.Autostart | null,
   onlineLookup: null as api.OnlineLookup | null,
@@ -85,7 +88,6 @@ const state = {
     /** Windows Defender is being asked about a suspicious file (`folder` is that file). */
     defender: false,
     result: null as QuickResult | null,
-    handled: new Set<string>(),
     error: "",
   },
   history: null as api.HistoryView | null,
@@ -190,6 +192,12 @@ function shortFolder(p: string): string {
   return rest.length > 4 ? `…/${rest.slice(-3).join("/")}` : rest.join("/") || p;
 }
 
+/** A file name that may be cut in the middle, never at the end: `.pdf.exe` is what gives a disguise away. */
+function fileName(name: string, path = name): string {
+  const at = Math.max(0, name.length - 14);
+  return `<div class="row-name fname" title="${esc(path)}"><b class="sr-only">${esc(name)}</b><span aria-hidden="true">${esc(name.slice(0, at))}</span><span aria-hidden="true">${esc(name.slice(at))}</span></div>`;
+}
+
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
 /** The English text when the window is in English and it exists, else the Vietnamese one. */
@@ -261,7 +269,7 @@ function sidebar(): string {
     ({ id, icon: ic }) =>
       `<li><button class="nav-item" data-action="nav" data-page="${id}" data-fid="nav-${id}"${
         state.page === id ? ' aria-current="page"' : ""
-      }>${line(ic)}<span>${esc(t(`nav.${id}`))}</span>${id === "machine" && machineNeedsYou() ? `<span class="nav-dot" aria-hidden="true"></span><span class="sr-only">${esc(t("nav.machine.todo"))}</span>` : ""}</button></li>`,
+      }>${line(ic)}<span>${esc(t(`nav.${id}`))}</span>${id === "machine" && machineNeedsYou() ? `<span class="nav-dot${state.machine?.startup.some((s) => s.verdict === "bad") ? " bad" : ""}" aria-hidden="true"></span><span class="sr-only">${esc(t("nav.machine.todo"))}</span>` : ""}</button></li>`,
   ).join("");
   return `<aside class="side">
     <div class="brand">${mark}<span class="brand-name">GENRA <span>AV</span></span></div>
@@ -276,11 +284,16 @@ function sidebar(): string {
 
 // ---------- Tổng quan
 
-/** Files found and not dealt with yet, sure malware first: the folder guard's, then the last scan's. */
-function remainingHits(): ScanResult[] {
-  const all = [...state.guardHits, ...(state.quick.result?.hits ?? [])];
-  const seen = new Set<string>();
-  return worstFirst(all.filter((h) => !state.quick.handled.has(h.path) && !seen.has(h.path) && seen.add(h.path)));
+const secs = () => Math.floor(Date.now() / 1000);
+const familyOf = (r: ScanResult) => topFinding(r)?.family ?? "";
+/** Files found and not dealt with yet, sure malware first, whoever found them and whenever. */
+const waiting = (): Waiting[] => waitingFiles(state.history, state.live, state.done, familyOf);
+const waitingTone = (w: Waiting): Tone => (w.sure ? "bad" : "warn");
+const waitingWhat = (w: Waiting) => (w.hash_only ? t("status.hash") : w.family ? familyName(w.family) : "");
+
+/** A find of this session. It waits from now on, before its scan or the rest of its list has ended. */
+function found(result: ScanResult, at = secs(), scan = false) {
+  state.live.set(result.path, { result, at, scan });
 }
 
 function guardFooter(): string {
@@ -293,27 +306,6 @@ function guardFooter(): string {
 
 function lastQuickEntry(): api.Entry | undefined {
   return state.history?.entries.find((e) => e.kind === "quick_scan");
-}
-
-type Pending = { entry: api.Entry; item: api.HitItem };
-
-/** Files earlier scans found that nothing has dealt with, newest scan first. A folder scan or a
- * stopped scan saw only part of the computer, so the scans before it still count; a quick or
- * whole-computer scan that ran to the end replaces everything older. */
-function pendingItems(): Pending[] {
-  const out: Pending[] = [];
-  const seen = new Set<string>();
-  for (const e of state.history?.entries ?? []) {
-    if (e.kind !== "quick_scan") continue;
-    for (const item of openItems(e)) {
-      if (!seen.has(item.path)) {
-        seen.add(item.path);
-        out.push({ entry: e, item });
-      }
-    }
-    if (entryScope(e) !== "folder" && !e.stopped) break;
-  }
-  return out;
 }
 
 /** What the last scan covered and when. */
@@ -354,7 +346,7 @@ function band(): string {
     `<button class="btn on-dark primary" data-action="${a}" data-fid="band-${a}">${esc(label)}</button>`;
   const secondary = (a: string, label: string) =>
     `<button class="btn on-dark" data-action="${a}" data-fid="band-${a}">${line("refresh-cw", 16)}${esc(label)}</button>`;
-  const hits = remainingHits();
+  const hits = waiting();
   let ok = false;
   let progress = "";
 
@@ -383,24 +375,19 @@ function band(): string {
     title = t("band.loading");
   } else if (hits.length) {
     const first = hits[0];
-    const sure = isSure(first);
-    tn = sure ? "bad" : "warn";
-    title = t(sure ? "band.hits.title" : "band.look.title", { n: hits.length });
-    const what = first.hash_only ? t("status.hash").toLowerCase() : familyName(topFinding(first)?.family ?? "");
+    tn = waitingTone(first);
+    title = t(first.sure ? "band.hits.title" : "band.look.title", { n: hits.length });
+    const what = waitingWhat(first);
+    // Cleaned from here only when its result is at hand; one found before a restart is read again first.
+    const clean = first.sure && first.result;
     text = [
       hits.length > 1 ? t("band.hits.more", { name: first.name, what, more: hits.length - 1 }) : t("band.hits.one", { name: first.name, what }),
-      t(sure ? "band.hits.promise" : "band.look.text"),
+      t(first.sure ? "band.hits.promise" : "band.look.text"),
     ];
-    action = sure ? primary("band-clean", t("band.clean")) : primary("band-look", t("band.look"));
+    action = clean ? primary("band-clean", t("band.clean")) : primary("band-look", t("band.look"));
   } else {
     const last = lastQuickEntry();
-    const pending = pendingItems().length;
-    if (pending) {
-      tn = "warn";
-      title = t("band.previous.title", { n: pending });
-      text = [t("band.previous.listed")];
-      action = primary("quick", t("band.scan"));
-    } else if (last && (last.hits ?? 0) > 0 && !(last.items ?? []).length) {
+    if (last && (last.hits ?? 0) > 0 && !(last.items ?? []).length) {
       // Written before scans kept their file list.
       tn = "warn";
       title = t("band.previous.title", { n: last.hits ?? 0 });
@@ -422,7 +409,7 @@ function band(): string {
         text = [t("band.unchecked.text", { n: nf(last?.unchecked ?? 0), files: nf(last?.files ?? 0), when: t("time.at", { time: fmtWhen(last?.at ?? 0) }) })];
       } else {
         title = t(`band.${said}.title`);
-        text = [ok && last ? scannedText(last) : t(`band.${said}.text`, { files: nf(last?.files ?? 0) })];
+        text = [ok && last ? scannedText(last) + (last.partly ? ` ${t("band.partly", { n: nf(last.partly) })}` : "") : t(`band.${said}.text`, { files: nf(last?.files ?? 0) })];
       }
     }
   }
@@ -452,17 +439,6 @@ function band(): string {
 }
 
 const HIT_ROWS = 5;
-
-/** Files a quick scan found that an earlier repair or quarantine has not dealt with yet. */
-function openItems(e: api.Entry): api.HitItem[] {
-  const dealt = new Set(
-    (state.history?.entries ?? [])
-      // Repaired, moved aside, or checked again since and found clean.
-      .filter((x) => x.at >= e.at && (((x.kind === "repair" || x.kind === "quarantine") && !x.undone) || (x.kind === "check" && !x.verdict && !x.unchecked)))
-      .flatMap((x) => [x.path as string, ...(x.sources ?? [])]),
-  );
-  return (e.items ?? []).filter((i) => !i.settled && !dealt.has(i.path) && !state.quick.handled.has(i.path));
-}
 
 /** "Quét tuỳ chọn": the whole computer, or folders the user picks (several at once). */
 function customCard(): string {
@@ -497,33 +473,17 @@ function customCard(): string {
 /** "Tệp tìm thấy": every file the quick scan found, each one press from its own result. */
 function hitsCard(): string {
   if (state.quick.running) return "";
-  type HitRow = { tone: Tone; name: string; sub: string; action: string };
   const folder = (p: string) => shortFolder(p.slice(0, Math.max(0, p.length - baseName(p).length)));
-  let rows: HitRow[] = [];
-  const current = remainingHits();
-  if (current.length) {
-    rows = current.map((r, i) => ({
-      tone: tone(r),
-      name: r.name,
-      sub: [r.hash_only ? t("status.hash") : familyName(topFinding(r)?.family ?? ""), folder(r.path)].filter(Boolean).join(" · "),
-      action: `<button class="link" data-action="hit-open" data-path="${esc(r.path)}" data-fid="hit-${i}">${esc(t("hits.open"))}<span class="sr-only"> ${esc(r.name)}</span></button>`,
-    }));
-  }
-  // Files earlier scans found (a folder scan does not clear what the quick scan saw elsewhere).
-  const listed = new Set(current.map((r) => r.path));
-  const older = pendingItems().filter((p) => !listed.has(p.item.path));
-  rows = rows.concat(
-    older.map(({ entry, item: it }, i) => ({
-      tone: it.hash_only ? "warn" : verdictTone(it.verdict),
-      name: it.name,
-      sub: [it.hash_only ? t("status.hash") : it.family ? familyName(it.family) : "", folder(it.path)].filter(Boolean).join(" · "),
-      action: `<button class="link" data-action="hit-recheck" data-entry="${esc(entry.id)}" data-path="${esc(it.path)}" data-fid="hit-old-${i}"${busyAttr(`recheck:${it.path}`)}>${esc(t("hits.recheck"))}<span class="sr-only"> ${esc(it.name)}</span></button>`,
-    })),
-  );
+  const rows = waiting().map((w, i) => ({
+    tone: waitingTone(w),
+    name: w.name,
+    sub: [waitingWhat(w), folder(w.path)].filter(Boolean).join(" · "),
+    action: `<button class="link" data-action="hit-open" data-path="${esc(w.path)}" data-fid="hit-${i}"${busyAttr(`recheck:${w.path}`)}>${esc(t("hits.open"))}<span class="sr-only"> ${esc(w.name)}</span></button>`,
+  }));
   if (!rows.length) return "";
   const shown = state.hitsAll ? rows : rows.slice(0, HIT_ROWS);
   const list = shown
-    .map((r) => `<li class="row">${icon(r.tone)}<div class="row-text"><div class="row-name">${esc(r.name)}</div><div class="row-sub">${esc(r.sub)}</div></div>${r.action}</li>`)
+    .map((r) => `<li class="row">${icon(r.tone)}<div class="row-text">${fileName(r.name)}<div class="row-sub">${esc(r.sub)}</div></div>${r.action}</li>`)
     .join("");
   const more =
     rows.length > HIT_ROWS
@@ -538,11 +498,11 @@ function hitsCard(): string {
 /** "Chưa kiểm tra được": what the last scan met and could not check, and why. */
 function uncheckedCard(): string {
   const r = state.quick.result;
-  if (state.quick.running || !r?.unchecked) return "";
+  if (state.quick.running || !r?.unchecked_items.length) return "";
   const rows = r.unchecked_items
     .slice(0, state.uncheckedAll ? undefined : HIT_ROWS)
     .map(
-      (u) => `<li class="row">${icon("soon")}<div class="row-text"><div class="row-name" title="${esc(u.path)}">${esc(baseName(u.path) || u.path)}</div><div class="row-sub">${esc(t(`unchecked.${u.why}`))} · ${esc(shortFolder(u.path))}</div></div></li>`,
+      (u) => `<li class="row">${icon("soon")}<div class="row-text">${fileName(baseName(u.path) || u.path, u.path)}<div class="row-sub">${esc(t(`unchecked.${u.why}`))} · ${esc(shortFolder(u.path))}</div></div></li>`,
     )
     .join("");
   const more =
@@ -550,7 +510,7 @@ function uncheckedCard(): string {
       ? `<button class="link quiet" data-action="unchecked-all" data-fid="unchecked-all">${esc(state.uncheckedAll ? t("history.less") : t("unchecked.more", { n: r.unchecked_items.length }))}</button>`
       : "";
   return `<section class="card hits" aria-labelledby="unchecked-title">
-    <h2 class="overline" id="unchecked-title">${esc(t("unchecked.title", { n: nf(r.unchecked) }))}</h2>
+    <h2 class="overline" id="unchecked-title">${esc(t("unchecked.title", { n: nf(r.unchecked + r.partly) }))}</h2>
     <ul class="rows">${rows}</ul>${more}
   </section>`;
 }
@@ -567,11 +527,12 @@ function historyRows(): Row[] {
       case "repair":
         return {
           at: e.at,
-          tone: e.undone ? "soon" : "ok",
+          tone: e.undone ? "soon" : e.left ? "warn" : "ok",
           name: e.name,
-          sub: [t(e.path ? "history.repaired" : "history.quarantined"), fam, when].filter(Boolean).join(" · "),
+          sub: [t(e.left ? "history.left" : e.path ? "history.repaired" : "history.quarantined"), fam, when].filter(Boolean).join(" · "),
           undo: e.can_undo ? e.undo : undefined,
           undoLabel: t("history.undo"),
+          ask: asksBeforeRestore(e.verdict),
           undone: e.undone,
         };
       case "unfinished":
@@ -670,13 +631,13 @@ function historyCard(): string {
   const shown = state.historyAll ? rows : rows.slice(0, HISTORY_ROWS);
   const list = shown
     .map((r, i) => {
-      if (r.undo && state.restoring === r.undo.id) return `<li class="row">${icon(r.tone)}<div class="row-text"><div class="row-name">${esc(r.name)}</div>${confirmRestore(r.undo.id)}</div></li>`;
+      if (r.undo && state.restoring === r.undo.id) return `<li class="row">${icon(r.tone)}<div class="row-text">${fileName(r.name)}${confirmRestore(r.undo)}</div></li>`;
       const act = r.undo
         ? `<button class="link with-icon" data-action="${r.ask ? "restore-ask" : "undo"}" data-type="${r.undo.type}" data-id="${esc(r.undo.id)}" data-fid="undo-${i}"${busyAttr(`undo:${r.undo.id}`)}>${line("undo-2", 16)}${esc(r.undoLabel ?? "")}<span class="sr-only"> ${esc(r.name)}</span></button>`
         : r.undone
           ? `<span class="muted caption">${esc(t("history.undone"))}</span>`
           : "";
-      return `<li class="row">${icon(r.tone)}<div class="row-text"><div class="row-name">${esc(r.name)}</div><div class="row-sub">${esc(r.sub)}</div></div>${act}</li>`;
+      return `<li class="row">${icon(r.tone)}<div class="row-text">${fileName(r.name)}<div class="row-sub">${esc(r.sub)}</div></div>${act}</li>`;
     })
     .join("");
   const more =
@@ -690,10 +651,10 @@ function historyCard(): string {
 }
 
 /** Asked in place before malware goes back where it was: "Lấy lại" sits among harmless undo buttons. */
-function confirmRestore(id: string): string {
+function confirmRestore({ type, id }: Undo): string {
   return `<div class="confirm" role="group" aria-label="${esc(t("restore.ask"))}"><p>${esc(t("restore.ask"))}</p>
     <div class="actions"><button class="btn small" data-action="restore-no" data-fid="restore-no">${esc(t("restore.no"))}</button>
-      <button class="link" data-action="undo" data-type="quarantine" data-id="${esc(id)}" data-fid="restore-yes"${busyAttr(`undo:${id}`)}>${esc(t("restore.yes"))}</button></div></div>`;
+      <button class="link" data-action="undo" data-type="${type}" data-id="${esc(id)}" data-fid="restore-yes"${busyAttr(`undo:${id}`)}>${esc(t("restore.yes"))}</button></div></div>`;
 }
 
 function noticeBlock(): string {
@@ -719,7 +680,7 @@ function statsRow(): string {
   const lastScan = h.entries.find((e) => e.kind === "quick_scan" && !e.stopped);
   const week = now - 7 * DAY;
   const blocked =
-    h.entries.filter((e) => (e.kind === "quarantine" || (e.kind === "repair" && !e.path)) && !e.undone && e.at >= week).length +
+    h.entries.filter((e) => (e.kind === "quarantine" || (e.kind === "repair" && !e.path && !e.left)) && !e.undone && e.at >= week).length +
     h.other_quarantine.filter((q) => q.quarantined_at >= week).length;
   const cleaned = h.entries.filter((e) => e.kind === "repair" && !!e.path && !e.undone && e.can_undo && e.at >= now - KEEP_DAYS * DAY);
   if (!lastScan && !blocked && !cleaned.length) return "";
@@ -737,7 +698,7 @@ function statsRow(): string {
 /** Mock 2: the machine's health in one card on "Tổng quan" while nothing else needs the user. */
 function healthSummary(): string {
   const m = state.machine;
-  if (!m || state.quick.running || remainingHits().length) return "";
+  if (!m || state.quick.running || waiting().length) return "";
   const look = attention(m.health);
   const items = [...look, ...m.health.filter((x) => !look.includes(x) && x.status !== "unknown")].slice(0, 4);
   if (!items.length) return "";
@@ -771,6 +732,7 @@ function overview(): string {
   return `<h1 tabindex="-1">${esc(t("overview.title"))}</h1>
     ${noticeBlock()}
     ${band()}
+    ${laterBlock()}
     ${welcomeCard()}
     ${statsRow()}
     ${customCard()}
@@ -863,7 +825,7 @@ function reportPanel(): string {
     <h3 class="overline" id="report-title">${esc(t("report.title"))}</h3>
     <p class="muted caption" style="margin:0 0 10px">${esc(t("report.privacy"))}</p>
     <label for="report-note">${esc(t("report.note"))}</label>
-    <textarea id="report-note" data-fid="report-note" maxlength="2000" placeholder="${esc(t("report.note.placeholder"))}">${esc(rp.note)}</textarea>
+    <textarea id="report-note" data-fid="report-note" maxlength="2000" placeholder="${esc(t("report.note.placeholder"))}">\n${esc(rp.note)}</textarea>
     ${rp.status === "error" ? `<div class="notice warn" role="alert">${icon("warn")}<span>${esc(t("report.error", { detail: why(rp.error) }))}</span></div>` : ""}
     <div class="actions" style="margin-top:10px">
       <button class="btn" data-action="report-send" data-fid="report-send"${sending ? " disabled" : ""}>${esc(sending ? t("report.sending") : t("report.send"))}</button>
@@ -1046,7 +1008,7 @@ function doneResult(a: Extract<Act, { s: "repaired" }>): string {
     items.push(item("ok", t("done.clean.many", { n: d.cleaned.length }), t("done.clean.many.detail", { name: d.cleaned[0].name, more: d.cleaned.length - 1 })));
   }
   const m = d.machine;
-  const kind = repairKind(d);
+  const kind = d.fate;
   if (kind !== "left") items.push(item("ok", t(kind === "moved" ? "done.moved" : "done.quarantine"), t("done.quarantine.detail")));
   for (const k of ["stopped", "startup", "unlocked", "shown"] as const)
     if (m[k] > 0) items.push(item("ok", t(`done.${k}`), t(`done.${k}.detail`, { n: m[k] })));
@@ -1066,18 +1028,22 @@ function doneResult(a: Extract<Act, { s: "repaired" }>): string {
       ${tellSender(first?.name ?? d.name, d.family)}
       ${next.text}
       ${a.error ? `<div class="notice warn" role="alert">${icon("warn")}<span>${esc(a.error)}</span></div>` : ""}
+      ${state.restoring === d.group_id ? confirmRestore({ type: "group", id: d.group_id }) : ""}
       <div class="actions">
         ${next.button}
         ${first ? `<button class="btn${next.button ? "" : " primary"}" data-action="reveal" data-path="${esc(first.clean_path)}" data-fid="reveal-clean">${esc(t("result.reveal"))}</button>` : ""}
-        <button class="link with-icon" data-action="undo-repair" data-fid="undo-repair"${a.undoing ? " disabled" : ""}>${line("undo-2", 18)}${esc(t("done.undo"))}</button>
+        <button class="link with-icon" data-action="${isRepairSure() ? "restore-ask" : "undo-repair"}" data-id="${esc(d.group_id)}" data-fid="undo-repair"${a.undoing ? " disabled" : ""}>${line("undo-2", 18)}${esc(t("done.undo"))}</button>
       </div>
     </div>
   </section>`;
 }
 
+/** The file just repaired was sure malware, so undoing brings malware back. */
+const isRepairSure = () => state.scan.status !== "done" || isSure(state.scan.result);
+
 /** After one file is dealt with: how many are left, and the way to the next one. */
 function nextFile(): { text: string; button: string } {
-  const n = remainingHits().length;
+  const n = waiting().length;
   if (!n) return { text: "", button: "" };
   return {
     text: `<div class="notice warn" role="status">${icon("warn")}<span>${esc(t("next.left", { n }))}</span></div>`,
@@ -1104,7 +1070,7 @@ function tellSender(name: string, family: string): string {
   return `<section class="card inset compose" aria-labelledby="compose-title">
     <h3 class="overline" id="compose-title">${esc(t("message.title"))}</h3>
     <p class="muted caption" style="margin:0 0 10px">${esc(t("message.hint"))}</p>
-    <textarea id="compose-text" data-fid="compose-text" rows="6" aria-labelledby="compose-title">${esc(c.text)}</textarea>
+    <textarea id="compose-text" data-fid="compose-text" rows="6" aria-labelledby="compose-title">\n${esc(c.text)}</textarea>
     <div class="actions" style="margin-top:10px">
       <button class="btn primary with-icon" data-action="compose-copy" data-fid="compose-copy">${line(c.copied ? "check" : "copy", 16)}${esc(t(c.copied ? "message.copied" : "message.copy"))}</button>
       <button class="link" data-action="compose-close" data-fid="compose-close">${esc(t("message.close"))}</button>
@@ -1161,7 +1127,7 @@ function quarantinedResult(q: api.Quarantined): string {
       <div class="result-head"><h2 id="res-title">${esc(t("quarantined.title"))}</h2><p>${esc(t("quarantined.text", { name: q.name }))}</p></div>
       ${tellSender(q.name, r ? (topFinding(r)?.family ?? "") : "")}
       ${next.text}
-      ${state.restoring === q.id ? confirmRestore(q.id) : ""}
+      ${state.restoring === q.id ? confirmRestore({ type: "quarantine", id: q.id }) : ""}
       <div class="actions">
         ${next.button}
         <button class="btn${next.button ? "" : " primary"}" data-action="pick" data-fid="again">${esc(t("result.again"))}</button>
@@ -1184,11 +1150,11 @@ function laterBlock(): string {
 function openedList(): string {
   const { items, running, all } = state.opened;
   const done = items.filter((i) => i.result || i.error).length;
-  const open = new Set(remainingHits().map((h) => h.path));
+  const open = new Set(waiting().map((h) => h.path));
   const rank = (i: Opened) => (i.result && isThreat(i.result) ? (isSure(i.result) ? 0 : 1) : i.error ? 2 : i.result?.not_checked.length ? 3 : i.result ? 4 : 5);
   const sorted = items.map((i, at) => ({ i, at })).sort((a, b) => rank(a.i) - rank(b.i) || a.at - b.at).map((x) => x.i);
   const bad = items.filter((i) => open.has(i.path)).length;
-  const unsure = items.filter((i) => (i.error && i.error !== "not_a_file") || i.result?.not_checked.length).length;
+  const unsure = items.filter((i) => (i.error && i.error !== "not_a_file" && i.error !== "folder_waits") || i.result?.not_checked.length).length;
   const tn: Tone = items.some((i) => open.has(i.path) && i.result && isSure(i.result)) ? "bad" : bad ? "warn" : unsure ? "soon" : "ok";
   const shown = all ? sorted : sorted.slice(0, Math.max(LIST_ROWS, items.filter((i) => rank(i) < 2).length));
   const rows = shown
@@ -1204,6 +1170,8 @@ function openedList(): string {
             : [statusWord(r), threat && !r.hash_only ? familyName(topFinding(r)?.family ?? "") : ""].filter(Boolean).join(" · ")
         : i.error === "not_a_file"
           ? t("list.folder")
+          : i.error === "folder_waits"
+            ? t("list.folder.waits")
           : i.error
             ? i.error === "too_large"
               ? t("scan.error.too_large")
@@ -1211,7 +1179,7 @@ function openedList(): string {
             : t("list.waiting");
       const mark = !r && !i.error ? '<span class="spinner small" aria-hidden="true"></span>' : icon(r && threat ? tone(r) : partial || i.error ? "soon" : "ok");
       const act = open.has(i.path) ? `<button class="link" data-action="hit-open" data-path="${esc(i.path)}" data-fid="list-${n}">${esc(t("hits.open"))}<span class="sr-only"> ${esc(baseName(i.path))}</span></button>` : "<span></span>";
-      return `<li class="row">${mark}<div class="row-text"><div class="row-name" title="${esc(i.path)}">${esc(baseName(i.path))}</div><div class="row-sub">${esc(said)}</div></div>${act}</li>`;
+      return `<li class="row">${mark}<div class="row-text">${fileName(baseName(i.path), i.path)}<div class="row-sub">${esc(said)}</div></div>${act}</li>`;
     })
     .join("");
   const more =
@@ -1437,7 +1405,7 @@ function shellMenuToggle(): string {
 function trustedCard(): string {
   const rows = state.trusted
     .map(
-      (f) => `<li class="row"><div class="row-text"><div class="row-name">${esc(f.name)}</div><div class="row-sub">${esc(fmtWhen(f.at))}</div></div>
+      (f) => `<li class="row"><div class="row-text">${fileName(f.name)}<div class="row-sub">${esc(fmtWhen(f.at))}</div></div>
         <button class="link" data-action="untrust" data-sha="${esc(f.sha256)}" data-fid="untrust-${esc(f.sha256.slice(0, 12))}"${busyAttr(`untrust:${f.sha256}`)}>${esc(t("trust.remove"))}<span class="sr-only"> ${esc(f.name)}</span></button></li>`,
     )
     .join("");
@@ -1617,7 +1585,7 @@ const dropLayer = () => (state.dragOver ? `<div class="drop-layer" aria-hidden="
 let toldWaiting = 0;
 function tellTray() {
   if (!state.loaded.history || state.quick.running) return;
-  const n = new Set([...remainingHits().map((h) => h.path), ...pendingItems().map((p) => p.item.path)]).size;
+  const n = waiting().length + state.later.length;
   if (n === toldWaiting) return;
   toldWaiting = n;
   void api.setWaiting(n).catch(() => {});
@@ -1723,7 +1691,7 @@ async function openFiles(paths: string[], join = false) {
   const run = ++openRun;
   o.running = true;
   render(true);
-  for (let item = o.items[0]; item; item = o.items.find((i) => !i.result && !i.error) as Opened) {
+  for (let item: Opened | undefined = o.items.find((i) => !i.result && !i.error); item; item = o.items.find((i) => !i.result && !i.error)) {
     if (o.items.length === 1 && token === scanToken) {
       state.scan = { status: "busy", name: baseName(item.path), slow: false, token };
       render();
@@ -1737,6 +1705,10 @@ async function openFiles(paths: string[], join = false) {
     }, PERMISSION_WAIT_MS);
     try {
       item.result = await api.scanFile(item.path);
+      // Waiting from here on, also when the user has gone on to another file.
+      if (isThreat(item.result)) found(item.result);
+      else if (!item.result.not_checked.length) state.done.set(item.path, secs());
+      void refreshHistory();
     } catch (e) {
       item.error = String(e) || "?";
     }
@@ -1755,21 +1727,14 @@ function finishOpened(shown: boolean) {
   const folders = items.filter((i) => i.error === "not_a_file").map((i) => i.path);
   if (items.length === 1 && !folders.length) {
     // Deleted or moved by the user since it was found: nothing waits there any more.
-    if (reason(items[0].error ?? "") === "gone") state.quick.handled.add(items[0].path);
-    if (!shown) return void refreshHistory();
+    if (reason(items[0].error ?? "") === "gone") state.done.set(items[0].path, secs());
+    if (!shown) return render();
     const { result, error = "" } = items[0];
     if (result) {
       state.scan = { status: "done", result };
       void loadPlan(result);
     } else state.scan = { status: "error", code: ["too_large", "not_allowed"].includes(error) ? error : "other", detail: error };
-  } else {
-    // They wait on Tổng quan too, so looking at one does not lose the others.
-    const found = items.flatMap((i) => (i.result && isThreat(i.result) ? [i.result] : []));
-    const paths = new Set(found.map((r) => r.path));
-    state.guardHits = [...found, ...state.guardHits.filter((h) => !paths.has(h.path))];
-    for (const p of paths) state.quick.handled.delete(p);
-    if (shown) state.scan = { status: "list" };
-  }
+  } else if (shown) state.scan = { status: "list" };
   if (folders.length) void openFolders(folders, shown && folders.length === items.length);
   render(shown);
   void refreshHistory();
@@ -1782,11 +1747,28 @@ async function openFolders(folders: string[], alone: boolean) {
     state.page = "overview";
   }
   if (state.quick.running) {
+    for (const i of state.opened.items) if (folders.includes(i.path)) i.error = "folder_waits";
     state.notice = { tone: "warn", text: t("list.folder.busy") };
     return render();
   }
   state.custom.folders = folders;
   await startQuick("folder");
+}
+
+/** Shows a waiting file: its result when this session has it, else it is read again now. */
+function openWaiting(w: Waiting) {
+  if (w.result || repairBusy()) {
+    if (w.result) showResult(w.result);
+    else state.page = "scan";
+    return render(true);
+  }
+  withPending(`recheck:${w.path}`, () => api.recheckHit(w.entry, w.path))
+    .then(() => scanPath(w.path))
+    .catch((e) => {
+      state.scan = { status: "error", code: "other", detail: String(e) };
+      state.page = "scan";
+      render(true);
+    });
 }
 
 /** Shows a file already checked. While a repair is under way its own screen stays (and shows). */
@@ -1809,19 +1791,13 @@ async function pick() {
   }
 }
 
-/** Paths a finished repair dealt with, so the band stops listing them. */
-function markHandled(v: RepairDone, path: string) {
-  // A program Windows would not let go of is still there.
-  if (repairKind(v) !== "left") state.quick.handled.add(path);
-  for (const c of v.cleaned) state.quick.handled.add(c.original_path);
-}
-
 function applyRepairView(v: RepairView, path: string) {
   state.repairProgress = null;
   if (v.state === "done") {
     state.act = { s: "repaired", done: v, undoing: false, error: "" };
-    markHandled(v, path);
-    state.machine = null;
+    for (const p of v.dealt) state.done.set(p, secs());
+    // The old picture stays until the new one is there: Defender may still be off.
+    void loadMachine(true);
   } else if (v.state === "needs_excel") {
     const prev = state.act.s === "excel" && state.act.v.group_id === v.group_id ? state.act : null;
     state.act = { s: "excel", v, path, asked: prev?.asked ?? "none", continuing: false, error: "" };
@@ -1831,7 +1807,7 @@ function applyRepairView(v: RepairView, path: string) {
 
 async function clean() {
   const s = state.scan;
-  if (s.status !== "done") return;
+  if (s.status !== "done" || repairBusy()) return;
   const path = s.result.path;
   // Another file opened meanwhile (dropped, right-click "Kiểm tra bằng Genra AV"): the repair
   // still finishes and goes to the history, but it does not take over the new file's screen.
@@ -1940,7 +1916,6 @@ async function machineChange(busy: string, run: () => Promise<api.RunReport>, do
     state.machineNotice = { tone: "warn", text: t("machine.change.failed", { detail: why(String(e)) }), detail: String(e) };
   }
   state.machineBusy = "";
-  state.machine = null;
   void refreshHistory();
   await loadMachine(true);
 }
@@ -1968,13 +1943,13 @@ async function copyInstallId() {
 
 async function quarantine() {
   const s = state.scan;
-  if (s.status !== "done") return;
+  if (s.status !== "done" || repairBusy()) return;
   const token = scanToken;
   state.act = { s: "working", what: "quarantine" };
   render();
   try {
     const q = await api.quarantineFile(s.result.path);
-    state.quick.handled.add(s.result.path);
+    state.done.set(s.result.path, secs());
     if (token !== scanToken) return void refreshHistory();
     state.act = { s: "quarantined", q };
   } catch (e) {
@@ -1990,20 +1965,19 @@ async function doUndo(u: Undo) {
   try {
     const back = await api.undo(u);
     // The files are back as they were, so they count as found again.
-    for (const p of back) state.quick.handled.delete(p);
+    for (const p of back) state.done.delete(p);
     state.notice =
       u.type === "quarantine" && back[0]
         ? { tone: "warn", text: t("restored.text", { name: baseName(back[0]) }), restored: back[0] }
         : kind === "fix" || kind === "startup_off"
           ? { tone: "ok", text: t("done.undone.machine") }
           : { tone: "warn", text: t("done.undone") };
-    if (state.page === "scan") {
+    if (state.page === "scan" && !repairBusy()) {
       state.act = { s: "idle" };
       state.scan = { status: "idle" };
     }
     if (state.page === "machine") {
       state.machineNotice = { tone: "ok", text: t("done.undone.machine") };
-      state.machine = null;
       void loadMachine(true);
     }
   } catch (e) {
@@ -2043,8 +2017,8 @@ async function trust(path: string) {
     const shown = state.scan.status === "done" && state.scan.result.path === path ? state.scan.result.report.sha256 : null;
     await api.trustFile(path, shown);
     state.trusted = await api.trustedFiles();
-    state.guardHits = state.guardHits.filter((h) => h.path !== path);
-    state.quick.handled.add(path);
+    state.done.set(path, secs());
+    void refreshHistory();
     state.notice = { tone: "ok", text: t("trust.done", { name: baseName(path) }) };
     if (state.scan.status === "done" && state.scan.result.path === path) {
       state.scan = { status: "idle" };
@@ -2228,39 +2202,18 @@ root.addEventListener("click", (ev) => {
       });
       break;
     case "band-clean": {
-      const first = remainingHits()[0];
-      if (first) {
-        showResult(first);
-        render(true);
-        void clean();
-      }
+      const first = waiting()[0];
+      if (!first) break;
+      const free = !repairBusy();
+      openWaiting(first);
+      if (free && first.result) void clean();
       break;
     }
-    case "band-look": {
-      const first = remainingHits()[0];
-      if (first) {
-        showResult(first);
-        render(true);
-      }
-      break;
-    }
+    case "band-look":
     case "hit-open": {
-      const hit = remainingHits().find((h) => h.path === el.dataset.path);
-      if (hit) {
-        showResult(hit);
-        render(true);
-      }
-      break;
-    }
-    case "hit-recheck": {
-      const path = el.dataset.path ?? "";
-      withPending(`recheck:${path}`, () => api.recheckHit(el.dataset.entry ?? "", path))
-        .then(() => scanPath(path))
-        .catch((e) => {
-          state.scan = { status: "error", code: "other", detail: String(e) };
-          state.page = "scan";
-          render(true);
-        });
+      const all = waiting();
+      const hit = el.dataset.path ? all.find((w) => w.path === el.dataset.path) : all[0];
+      if (hit) openWaiting(hit);
       break;
     }
     case "later-open":
@@ -2387,7 +2340,11 @@ root.addEventListener("change", (ev) => {
   }
 });
 
-window.addEventListener("focus", refreshMachineOnReturn);
+window.addEventListener("focus", () => {
+  refreshMachineOnReturn();
+  // A waiting file may have been deleted in Explorer meanwhile.
+  void refreshHistory();
+});
 
 // ---------- start
 
@@ -2403,9 +2360,10 @@ async function start() {
     if (state.page === "overview") render();
   });
   await api.onQuickDone((r) => {
-    // Dealt with before this scan ended: not to come back when the list of handled files starts over.
-    state.guardHits = state.guardHits.filter((h) => !state.quick.handled.has(h.path));
-    Object.assign(state.quick, { running: false, stopping: false, waiting: false, defender: false, result: r, handled: new Set<string>() });
+    // A complete scan speaks for the places it covers; checks and other scans keep what they found.
+    if (!r.stopped && !r.unchecked && r.scope !== "folder") for (const [p, l] of state.live) if (l.scan) state.live.delete(p);
+    for (const h of r.hits) if ((state.live.get(h.path)?.at ?? 0) <= r.started) found(h, r.started, true);
+    Object.assign(state.quick, { running: false, stopping: false, waiting: false, defender: false, result: r });
     // The band reads the new history entry (folder and stopped scans keep older findings).
     void refreshHistory();
   });
@@ -2420,8 +2378,7 @@ async function start() {
     render();
   });
   await api.onGuardHit((r) => {
-    state.guardHits = [r, ...state.guardHits.filter((h) => h.path !== r.path)];
-    state.quick.handled.delete(r.path);
+    found(r);
     void refreshHistory();
     render();
   });
@@ -2432,11 +2389,12 @@ async function start() {
     render();
   });
   await api.onLook((path) => {
-    const waiting = remainingHits();
-    const hit = path ? waiting.find((h) => h.path === path) : waiting[0];
+    const all = waiting();
+    const hit = path ? all.find((w) => w.path === path) : all[0];
     if (hit) {
-      showResult(hit);
-      render(true);
+      openWaiting(hit);
+    } else if (!path && state.later.length) {
+      go("scan");
     } else go("overview");
   });
   await api.onGuardUsb((u) => {
@@ -2469,7 +2427,7 @@ async function start() {
   void fill(api.guardStatus(), (g) => (state.guard = state.guard ?? g));
   void fill(api.autostart(), (a) => (state.autostart = a));
   void fill(api.onlineLookup(), (o) => (state.onlineLookup = o));
-  const hist = await api.history().catch(() => ({ entries: [], other_quarantine: [] }) as api.HistoryView);
+  const hist = await api.history().catch(() => ({ entries: [], other_quarantine: [], missing: [] }) as api.HistoryView);
   state.history = hist;
   state.loaded.history = true;
   // Shown until it is read, also when the first start was cut short; never to someone who updates.

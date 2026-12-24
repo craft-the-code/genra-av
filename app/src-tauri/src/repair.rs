@@ -24,7 +24,7 @@ pub struct Failure {
 
 impl Failure {
     pub fn failed(code: &'static str, e: impl std::fmt::Display) -> Failure {
-        Failure { kind: "failed", code, detail: e.to_string() }
+        Failure { kind: "failed", code, detail: format!("{e:#}") }
     }
 }
 
@@ -115,8 +115,7 @@ pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path, unasked: Option
     }
     let q = quarantine(data).map_err(|e| Failure::failed("quarantine", e))?;
     let item = q.put(path, &report.sha256, &family_of(&report)).map_err(|e| Failure::failed("quarantine", format!("{e:#}")))?;
-    let sure = report.verdict == Some(Severity::Malware) && !crate::quick::hash_only(&report);
-    Ok((item, if sure { Severity::Malware } else { Severity::Suspicious }))
+    Ok((item, crate::quick::shown_verdict(&report).unwrap_or(Severity::Suspicious)))
 }
 
 /// A cleaned file on the done screen.
@@ -142,6 +141,10 @@ pub enum RepairView {
         family: String,
         /// Workbooks taken out of Excel's startup folder (names only).
         xlstart: Vec<String>,
+        /// What became of the file itself.
+        fate: Fate,
+        /// Where every file dealt with was found: cleaned, moved aside or taken out of Excel.
+        dealt: Vec<String>,
         cleaned: Vec<CleanedView>,
         /// Steps with nothing to do (already as wanted).
         skipped: usize,
@@ -156,12 +159,36 @@ pub enum RepairView {
     NotDone { name: String, rolled_back: bool, report: RunReport },
 }
 
+/// What a repair did with the file it was asked about, from the step for that file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fate {
+    /// A clean copy is in its place, or the worm's copy is out of Excel's startup folder.
+    Cleaned,
+    /// Moved to quarantine whole.
+    Moved,
+    /// Still there: Windows would not let go of it.
+    Left,
+}
+
+/// Every file step that is done, or had nothing left to do, with what it did.
+fn dealt(plan: &Plan, report: &RunReport) -> Vec<(PathBuf, Fate)> {
+    plan.steps
+        .iter()
+        .zip(&report.steps)
+        .filter(|(_, r)| matches!(r.state, StepState::Done | StepState::Skipped))
+        .filter_map(|(s, _)| match &s.action {
+            Action::ReplaceWithClean { path } | Action::RemoveXlstartItem { path } => Some((path.clone(), Fate::Cleaned)),
+            Action::QuarantineFile { path, .. } => Some((path.clone(), Fate::Moved)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Counts for the done screen: programs stopped, startup entries switched off, Windows tools
 /// unlocked, items on a USB stick shown again, and steps Windows did not allow (said once).
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct MachineDone {
-    /// Files moved to quarantine whole (nothing in them to keep), the detected one included.
-    pub moved: usize,
     pub stopped: usize,
     pub startup: usize,
     pub unlocked: usize,
@@ -184,7 +211,6 @@ fn machine_done(plan: &Plan, report: &RunReport) -> MachineDone {
                 m.left += 1;
                 continue;
             }
-            Action::QuarantineFile { .. } => &mut m.moved,
             _ => continue,
         };
         if done {
@@ -196,8 +222,9 @@ fn machine_done(plan: &Plan, report: &RunReport) -> MachineDone {
     m
 }
 
-pub fn view(plan: &Plan, name: &str, family: &str, report: RunReport) -> RepairView {
+pub fn view(plan: &Plan, path: &Path, family: &str, report: RunReport) -> RepairView {
     use crate::util::file_name;
+    let name = file_name(path);
     match &report.outcome {
         Outcome::Done => {
             let xlstart = plan
@@ -222,9 +249,12 @@ pub fn view(plan: &Plan, name: &str, family: &str, report: RunReport) -> RepairV
                     removed: c.removed.clone(),
                 })
                 .collect();
+            let dealt = dealt(plan, &report);
             RepairView::Done {
                 group_id: report.group_id.clone(),
-                name: name.into(),
+                fate: dealt.iter().find(|(p, _)| p == path).map_or(Fate::Left, |(_, f)| *f),
+                dealt: dealt.iter().map(|(p, _)| p.to_string_lossy().into_owned()).collect(),
+                name,
                 family: family.into(),
                 xlstart,
                 cleaned,
@@ -236,10 +266,10 @@ pub fn view(plan: &Plan, name: &str, family: &str, report: RunReport) -> RepairV
         }
         Outcome::NeedsAction { need } => {
             let genra_av_machine::repair::Need::CloseApp { open_documents, .. } = need;
-            RepairView::NeedsExcel { group_id: report.group_id.clone(), name: name.into(), open_documents: open_documents.clone(), report }
+            RepairView::NeedsExcel { group_id: report.group_id.clone(), name, open_documents: open_documents.clone(), report }
         }
-        Outcome::RolledBack { .. } => RepairView::NotDone { name: name.into(), rolled_back: true, report },
-        Outcome::RollbackFailed { .. } => RepairView::NotDone { name: name.into(), rolled_back: false, report },
+        Outcome::RolledBack { .. } => RepairView::NotDone { name, rolled_back: true, report },
+        Outcome::RollbackFailed { .. } => RepairView::NotDone { name, rolled_back: false, report },
     }
 }
 
@@ -332,18 +362,18 @@ mod tests {
     fn the_view_lists_the_worm_and_waits_for_excel() {
         let x = PathBuf::from("/h/Excel/mypersonnel.xls");
         let p = plan(vec![Action::ReplaceWithClean { path: "/d/a.xls".into() }, Action::RemoveXlstartItem { path: x }]);
-        let v = view(&p, "a.xls", "Kangatang", report(Outcome::Done, &[StepState::Done, StepState::Done]));
+        let v = view(&p, Path::new("/a.xls"), "Kangatang", report(Outcome::Done, &[StepState::Done, StepState::Done]));
         let RepairView::Done { xlstart, group_id, .. } = &v else { panic!("{v:?}") };
         assert_eq!(xlstart, &["mypersonnel.xls"]);
         assert_eq!(group_id, "0011223344556677");
         assert_eq!(serde_json::to_value(&v).unwrap()["state"], "done");
 
         let need = Outcome::NeedsAction { need: Need::CloseApp { app: "Excel".into(), open_documents: vec!["a.xls".into()] } };
-        let v = view(&p, "a.xls", "Kangatang", report(need, &[]));
+        let v = view(&p, Path::new("/a.xls"), "Kangatang", report(need, &[]));
         assert!(matches!(&v, RepairView::NeedsExcel { open_documents, .. } if open_documents == &["a.xls"]));
         assert_eq!(serde_json::to_value(&v).unwrap()["state"], "needs_excel");
 
-        let v = view(&p, "a.xls", "", report(Outcome::RolledBack { failed_step: 1, error: "x".into() }, &[StepState::Done, StepState::Failed]));
+        let v = view(&p, Path::new("/a.xls"), "", report(Outcome::RolledBack { failed_step: 1, error: "x".into() }, &[StepState::Done, StepState::Failed]));
         assert!(matches!(v, RepairView::NotDone { rolled_back: true, .. }));
     }
 
@@ -358,9 +388,19 @@ mod tests {
             Action::Unhide { path: "/u".into() },
         ]);
         let states = [StepState::Done, StepState::Done, StepState::Done, StepState::NotAllowed, StepState::Skipped, StepState::Done];
-        let v = view(&p, "x.js", "", report(Outcome::Done, &states));
+        let v = view(&p, Path::new("/x.js"), "", report(Outcome::Done, &states));
         let RepairView::Done { machine, .. } = &v else { panic!("{v:?}") };
-        assert_eq!(machine, &MachineDone { moved: 1, stopped: 1, startup: 1, unlocked: 0, shown: 1, left: 1 });
+        assert_eq!(machine, &MachineDone { stopped: 1, startup: 1, unlocked: 0, shown: 1, left: 1 });
         assert_eq!(serde_json::to_value(&v).unwrap()["machine"]["left"], 1);
+        assert!(matches!(&v, RepairView::Done { fate: Fate::Moved, dealt, .. } if dealt == &["/x.js"]));
+    }
+
+    #[test]
+    fn a_file_still_running_is_left_whatever_else_was_moved() {
+        let q = |p: &str| Action::QuarantineFile { path: p.into(), expected_sha256: "00".into() };
+        let p = plan(vec![q("/usb/worm.exe"), q("/usb/Anh.lnk"), Action::RemoveXlstartItem { path: "/XLSTART/PERSONAL.xls".into() }]);
+        let v = view(&p, Path::new("/usb/worm.exe"), "", report(Outcome::Done, &[StepState::NotAllowed, StepState::Done, StepState::Done]));
+        let RepairView::Done { fate, dealt, .. } = &v else { panic!("{v:?}") };
+        assert_eq!((*fate, dealt.as_slice()), (Fate::Left, &["/usb/Anh.lnk".to_string(), "/XLSTART/PERSONAL.xls".into()][..]));
     }
 }

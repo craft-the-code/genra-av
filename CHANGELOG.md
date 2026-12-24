@@ -96,7 +96,9 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   health items without a one-press fix count as things to look at.
 - Files and folders a scan could not check (no permission, locked, too large, out of time) are counted,
   listed and kept in the history instead of being passed over. A file Genra could only partly look at,
-  password-protected Office documents included, is no longer called safe.
+  password-protected Office documents included, is no longer called safe, alone or in a scan.
+- What was found waits until something is done about it or the file is gone: finds of the folder guard and
+  of single checks too, also after a restart, and files taken back. Before, only a scan's finds were kept.
 - A suspicious file is amber everywhere and never cleaned from the overview: the plan is shown first, with
   "Bỏ qua, đừng báo nữa" beside it. Sure malware is listed first, and the done screen leads to the next file.
 - The ready-made message to a sender says "infected" for sure malware only; for a suspicious file it asks
@@ -114,8 +116,11 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   a press on "Dừng" could be lost, and the first scan's progress bar never seemed to move.
 - Dragging a file across the window no longer closes the result on screen or ends a repair that waits for
   Excel. Files brought in meanwhile are kept for after it, and the wait can be left with "Để sau".
+- Long file names are cut in the middle: the end (`.pdf.exe`) is what gives a disguise away. They no longer
+  push the result off the screen.
 - Checking many files no longer pushes older undo entries out of the history.
-- A program or script moved to quarantine is no longer reported as "cleaned, your data is unchanged".
+- A program or script moved to quarantine is no longer reported as "cleaned, your data is unchanged", and one
+  Windows would not let go of is not reported as dealt with.
 - A repair that failed and could not be put back offers its "Hoàn tác" on the screen and in the history.
 - Files cleaned under another name, or moved aside by "Dọn sạch giúp tôi", are not listed as waiting again
   after Genra restarts.
