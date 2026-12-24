@@ -342,7 +342,7 @@ fn open_zip_as(bytes: &[u8], office: bool) -> Result<ZipArchive<Cursor<&[u8]>>> 
     if let Some(n) = central_directory_count(bytes) {
         ensure!(n == ar.len() as u64, "zip directory lists {n} entries but only {} distinct names", ar.len());
         // Tools that read the directory to its end find what the count leaves out.
-        ensure!(records_past(bytes, n) == Some(false), "zip directory holds more than it counts: hidden entries overlap the end");
+        ensure!(records_past(bytes, n) != Some(true), "zip directory holds more than it counts: hidden entries overlap the end");
     }
     let mut seen = HashSet::new();
     let mut spans = Vec::with_capacity(ar.len());
@@ -369,13 +369,20 @@ fn records_past(b: &[u8], n: u64) -> Option<bool> {
     let from = b.len().saturating_sub(22 + 65_535);
     let end = from + memchr::memmem::rfind(&b[from..], b"PK\x05\x06")?;
     let u32_at = |o: usize| b.get(o..o + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize);
-    let (size, offset) = (u32_at(end + 12)?, u32_at(end + 16)?);
-    if offset == u32::MAX as usize || n == 0 {
-        return Some(false); // zip64 and empty archives: left to the count
+    let (mut size, mut offset) = (u32_at(end + 12)?, u32_at(end + 16)?);
+    // zip64: a locator just before the end record points at one with 64-bit fields.
+    if let Some(loc) = end.checked_sub(20).filter(|&l| b[l..].starts_with(b"PK\x06\x07")) {
+        let u64_at = |o: usize| b.get(o..o.checked_add(8)?).and_then(|v| usize::try_from(u64::from_le_bytes(v.try_into().ok()?)).ok());
+        let rec = u64_at(loc + 8)?;
+        if b.get(rec..).is_some_and(|r| r.starts_with(b"PK\x06\x06")) {
+            (size, offset) = (u64_at(rec.checked_add(40)?)?, u64_at(rec.checked_add(48)?)?);
+        }
     }
     let record = |o: usize| b.get(o..).is_some_and(|r| r.starts_with(b"PK\x01\x02"));
     // Something may have been put in front of the zip (a self-extractor): offsets are then short.
-    let mut at = [offset, end.checked_sub(size)?].into_iter().find(|&o| record(o))?;
+    let Some(mut at) = [Some(offset), end.checked_sub(size)].into_iter().flatten().find(|&o| record(o)) else {
+        return if n == 0 { Some(false) } else { None };
+    };
     for _ in 0..n {
         if !record(at) {
             return None;

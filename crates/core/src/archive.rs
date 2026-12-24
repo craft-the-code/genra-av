@@ -674,6 +674,33 @@ mod tests {
         z[end + 8] = 1;
         z[end + 10] = 1;
         assert_eq!(found("a.zip", &z), ["builtin.zip_unreadable_program"]);
+        z[end + 8] = 0;
+        z[end + 10] = 0;
+        assert_eq!(found("a.zip", &z), ["builtin.zip_unreadable_program"]);
+        // The same through zip64's own end record, honest and not.
+        let zip64 = |count: u64| {
+            let mut z = zip_of(&[("a.txt", b"hello"), ("b.js", DROPPER)]);
+            let end = memchr::memmem::rfind(&z, b"PK\x05\x06").unwrap();
+            let tail = z.split_off(end);
+            let mut rec = b"PK\x06\x06".to_vec();
+            rec.extend(44u64.to_le_bytes());
+            rec.extend([45, 0, 45, 0]);
+            rec.extend([0u8; 8]);
+            rec.extend(count.to_le_bytes());
+            rec.extend(count.to_le_bytes());
+            rec.extend(u64::from(u32::from_le_bytes(tail[12..16].try_into().unwrap())).to_le_bytes());
+            rec.extend(u64::from(u32::from_le_bytes(tail[16..20].try_into().unwrap())).to_le_bytes());
+            z.extend(rec);
+            z.extend(b"PK\x06\x07\0\0\0\0");
+            z.extend((end as u64).to_le_bytes());
+            z.extend(1u32.to_le_bytes());
+            z.extend(b"PK\x05\x06\0\0\0\0\xff\xff\xff\xff");
+            z.extend([0xff; 8]);
+            z.extend([0, 0]);
+            z
+        };
+        assert_eq!(found("a.zip", &zip64(2)), ["builtin.script_download_run@zip"]);
+        assert_eq!(found("a.zip", &zip64(1)), ["builtin.zip_unreadable_program"]);
         // Thousands of records that each claim a long name over the same bytes.
         let mut fake = b"PK\x03\x04".to_vec();
         for _ in 0..19_000 {

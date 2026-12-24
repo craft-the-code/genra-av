@@ -146,7 +146,7 @@ fn only_official_sites(text: &str) -> bool {
     // out. Every other address counts: one good address must not vouch for a bad one elsewhere.
     let said = |l: &&str| {
         let l = l.trim_start_matches([' ', '\t', '@']);
-        !(["echo ", "rem ", "::", "#", "//", "write-host "].iter().any(|p| l.starts_with(p)) && !l.contains(['&', '|', ';', '`', '$']) && !DOWNLOADS.iter().any(|k| l.contains(k)))
+        !(["echo ", "rem ", "::", "#", "//", "write-host "].iter().any(|p| l.starts_with(p)) && !l.contains(['&', '|', ';', '`', '$', '>']) && !DOWNLOADS.iter().any(|k| l.contains(k)))
     };
     let text = &text.lines().filter(said).collect::<Vec<_>>().join("\n");
     let mut hosts = text.match_indices("://").map(|(i, _)| text[i + 3..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).next().unwrap_or("")).peekable();
