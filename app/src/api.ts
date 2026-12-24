@@ -116,12 +116,12 @@ export interface Entry {
   partly?: number;
   /** Scan: when it began. */
   started?: number;
-  /** Checked file: the user chose to ignore what was found. */
-  settled?: boolean;
+  /** Files this entry found or brought back that the user chose to ignore since. */
+  ignored?: string[];
   /** Repair: the file itself is still there. */
   left?: boolean;
 }
-export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean; /** The user chose to ignore it. */ settled?: boolean }
+export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean; }
 export interface QuarantineItem { id: string; original_path: string; sha256: string; size: number; reason: string; quarantined_at: number }
 export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[]; /** Found files that are no longer where they were. */ missing: string[] }
 

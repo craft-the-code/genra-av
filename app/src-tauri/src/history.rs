@@ -21,9 +21,6 @@ pub struct HitItem {
     pub family: Option<String>,
     #[serde(default)]
     pub hash_only: bool,
-    /// The user chose to ignore it: no longer waiting.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +76,9 @@ pub struct Entry {
     /// Scan: when it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<i64>,
-    /// Checked or taken back file: the user chose to ignore what was found.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub settled: bool,
+    /// Files this entry found or brought back that the user chose to ignore since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
     /// Repair: the file itself is still there (Windows would not let go of it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
@@ -108,6 +105,16 @@ fn is_zero(n: &u32) -> bool {
 }
 
 impl Entry {
+    /// Whether the entry speaks of this file: checked, moved, repaired, or found by a scan.
+    pub fn names(&self, path: &str) -> bool {
+        self.path.as_deref() == Some(path) || self.sources.iter().any(|s| s == path) || self.items.iter().any(|i| i.path == path)
+    }
+
+    /// Nothing is lost with it: a check that found nothing, or something ignored since.
+    fn spare(&self) -> bool {
+        self.kind == Kind::Check && (self.verdict.is_none() || !self.ignored.is_empty())
+    }
+
     /// An entry made now, with nothing else known about it yet.
     pub fn new(kind: Kind, name: impl Into<String>) -> Entry {
         Entry {
@@ -124,7 +131,7 @@ impl Entry {
             undo: None,
             undone: false,
             started: None,
-            settled: false,
+            ignored: Vec::new(),
             left: false,
             partly: 0,
             stopped: false,
@@ -150,8 +157,15 @@ impl History {
     pub fn push(&mut self, e: Entry) -> Result<()> {
         self.entries.insert(0, e);
         while self.entries.len() > KEEP {
-            // Checking many files at once must not push out an undo, or the last scan.
-            let i = self.entries[1..].iter().rposition(|e| e.kind == Kind::Check).map_or(self.entries.len() - 1, |i| i + 1);
+            // Checking many files at once must push out neither an undo, nor the last scan, nor a find
+            // that still waits for the user.
+            let old = &self.entries[1..];
+            let scans = old.iter().filter(|e| e.kind == Kind::QuickScan).count();
+            let i = old
+                .iter()
+                .rposition(Entry::spare)
+                .or_else(|| old.iter().rposition(|e| scans > 1 && e.kind == Kind::QuickScan && e.items.is_empty()))
+                .map_or(self.entries.len() - 1, |i| i + 1);
             self.entries.remove(i);
         }
         self.save()
@@ -166,11 +180,8 @@ impl History {
 
     /// The user ignores the file at `path`: scans that found it no longer list it as waiting.
     pub fn settle(&mut self, path: &str) -> Result<()> {
-        for i in self.entries.iter_mut().flat_map(|e| &mut e.items).filter(|i| i.path == path) {
-            i.settled = true;
-        }
-        for e in self.entries.iter_mut().filter(|e| matches!(e.kind, Kind::Check | Kind::Quarantine) && e.path.as_deref() == Some(path)) {
-            e.settled = true;
+        for e in self.entries.iter_mut().filter(|e| e.names(path) && !e.ignored.iter().any(|p| p == path)) {
+            e.ignored.push(path.to_string());
         }
         self.save()
     }
@@ -212,6 +223,13 @@ mod tests {
         assert_eq!(h.entries.len(), KEEP);
         assert_eq!(h.entries[0].name, "newest");
         assert!(h.entries.iter().any(|e| e.kind == Kind::Repair));
+        // A find among them still waits: clean checks go first, however new.
+        h.entries[KEEP - 2].verdict = Some(Severity::Malware);
+        h.entries[KEEP - 2].name = "found".into();
+        for i in 0..KEEP {
+            h.push(Entry::new(Kind::Check, format!("later {i}"))).unwrap();
+        }
+        assert!(h.entries.iter().any(|e| e.name == "found") && h.entries.iter().any(|e| e.kind == Kind::Repair));
         h.entries.iter_mut().for_each(|e| e.kind = Kind::Fix);
         h.push(Entry::new(Kind::Check, "only check")).unwrap();
         assert_eq!((h.entries.len(), h.entries[0].name.as_str()), (KEEP, "only check"));
@@ -230,14 +248,13 @@ mod tests {
             verdict: Some(Severity::Malware),
             family: Some("kangatang".into()),
             hash_only: false,
-            settled: false,
         });
         let back: Entry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back.items, e.items);
         let dir = std::env::temp_dir().join(format!("genra-app-history-settle-{}", std::process::id()));
         let mut h = History { path: dir.join("history.json"), entries: vec![e] };
         h.settle("/x/a.xls").unwrap();
-        assert!(History::load(&dir).entries[0].items[0].settled, "ignored files stay ignored after a restart");
+        assert!(History::load(&dir).entries[0].ignored == ["/x/a.xls"], "ignored files stay ignored after a restart");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

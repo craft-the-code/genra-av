@@ -434,6 +434,7 @@
   "welcome.change": "Đổi trong Cài đặt",
   "band.partly": "{n} tệp chỉ xem được một phần.",
   "unchecked.partly": "Có mật khẩu hoặc chỉ xem được một phần",
-  "history.left": "Tệp vẫn còn, cần khởi động lại máy rồi dọn tiếp",
+  "history.left": "Chưa dọn được ngay: cần khởi động lại máy rồi dọn tiếp",
+  "history.partly": "{n} tệp chỉ xem được một phần",
   "list.folder.waits": "Thư mục: chưa quét, vì Genra đang quét chỗ khác"
 }

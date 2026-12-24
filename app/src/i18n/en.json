@@ -434,6 +434,7 @@
   "welcome.change": "Change this in Settings",
   "band.partly": "{n} file(s) could only be looked at in part.",
   "unchecked.partly": "Password-protected, or only partly readable",
-  "history.left": "The file is still there: restart the computer, then clean it again",
+  "history.left": "Could not be cleaned at the time: restart the computer, then clean it",
+  "history.partly": "{n} only partly looked at",
   "list.folder.waits": "A folder: not scanned yet, Genra is scanning somewhere else"
 }

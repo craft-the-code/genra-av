@@ -64,7 +64,7 @@ const state = {
   /** "Canh gác" as Rust reports it, and the last USB scan. */
   guard: null as api.GuardStatus | null,
   /** Full results of this session by path, for the files that wait (waiting.ts), and what was dealt with. */
-  live: new Map<string, { result: ScanResult; at: number; scan: boolean }>(),
+  live: new Map<string, { result: ScanResult; at: number; until?: number }>(),
   done: new Map<string, number>(),
   guardUsb: null as api.GuardUsb | null,
   autostart: null as api.Autostart | null,
@@ -194,8 +194,9 @@ function shortFolder(p: string): string {
 
 /** A file name that may be cut in the middle, never at the end: `.pdf.exe` is what gives a disguise away. */
 function fileName(name: string, path = name): string {
-  const at = Math.max(0, name.length - 14);
-  return `<div class="row-name fname" title="${esc(path)}"><b class="sr-only">${esc(name)}</b><span aria-hidden="true">${esc(name.slice(0, at))}</span><span aria-hidden="true">${esc(name.slice(at))}</span></div>`;
+  const letters = [...name.normalize("NFC")];
+  const at = Math.max(0, letters.length - 14);
+  return `<div class="row-name fname" title="${esc(path)}"><b class="sr-only">${esc(name)}</b><span aria-hidden="true">${esc(letters.slice(0, at).join(""))}</span><span aria-hidden="true">${esc(letters.slice(at).join(""))}</span></div>`;
 }
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
@@ -292,8 +293,8 @@ const waitingTone = (w: Waiting): Tone => (w.sure ? "bad" : "warn");
 const waitingWhat = (w: Waiting) => (w.hash_only ? t("status.hash") : w.family ? familyName(w.family) : "");
 
 /** A find of this session. It waits from now on, before its scan or the rest of its list has ended. */
-function found(result: ScanResult, at = secs(), scan = false) {
-  state.live.set(result.path, { result, at, scan });
+function found(result: ScanResult, at = secs(), until?: number) {
+  state.live.set(result.path, { result, at, until });
 }
 
 function guardFooter(): string {
@@ -580,7 +581,7 @@ function historyRows(): Row[] {
         const hits = e.hits ?? 0;
         return {
           at: e.at,
-          tone: hits ? verdictTone(e.verdict) : e.stopped ? "warn" : e.unchecked || !e.files ? "soon" : "ok",
+          tone: hits ? verdictTone(e.verdict) : e.stopped ? "warn" : e.unchecked || e.partly || !e.files ? "soon" : "ok",
           name:
             entryScope(e) === "full"
               ? t("history.full")
@@ -589,7 +590,7 @@ function historyRows(): Row[] {
                   ? t("history.folders", { n: e.folders ?? 0 })
                   : t("history.folder", { folder: shortFolder(e.path ?? "") })
                 : t("history.quick"),
-          sub: `${t(hits ? "history.quick.hits" : e.stopped ? "history.quick.stopped" : e.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(e.files ?? 0), hits, n: nf(e.unchecked ?? 0) })} · ${when}`,
+          sub: `${t(hits ? "history.quick.hits" : e.stopped ? "history.quick.stopped" : e.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(e.files ?? 0), hits, n: nf(e.unchecked ?? 0) })}${e.partly ? ` · ${t("history.partly", { n: nf(e.partly) })}` : ""} · ${when}`,
         };
       }
       default:
@@ -1630,13 +1631,29 @@ function go(p: Page) {
 
 // ---------- actions
 
-async function refreshHistory() {
-  try {
-    state.history = await api.history();
-    render();
-  } catch {
-    /* the list stays as it was */
+/** Reads the history again. One read at a time: asked for while one runs, another follows, so what stays
+ * on screen is never older than the last thing that happened. */
+let reading: Promise<void> | null = null;
+let readAgain = false;
+function refreshHistory(): Promise<void> {
+  if (reading) {
+    readAgain = true;
+    return reading;
   }
+  reading = (async () => {
+    do {
+      readAgain = false;
+      try {
+        const h = await api.history();
+        if (!readAgain) state.history = h;
+      } catch {
+        /* the list stays as it was */
+      }
+    } while (readAgain);
+    reading = null;
+    render();
+  })();
+  return reading;
 }
 
 async function refreshRules() {
@@ -1707,7 +1724,7 @@ async function openFiles(paths: string[], join = false) {
       item.result = await api.scanFile(item.path);
       // Waiting from here on, also when the user has gone on to another file.
       if (isThreat(item.result)) found(item.result);
-      else if (!item.result.not_checked.length) state.done.set(item.path, secs());
+      else if (!item.result.not_checked.length) state.live.delete(item.path);
       void refreshHistory();
     } catch (e) {
       item.error = String(e) || "?";
@@ -1915,9 +1932,11 @@ async function machineChange(busy: string, run: () => Promise<api.RunReport>, do
   } catch (e) {
     state.machineNotice = { tone: "warn", text: t("machine.change.failed", { detail: why(String(e)) }), detail: String(e) };
   }
-  state.machineBusy = "";
   void refreshHistory();
+  // The old list is still on screen: its buttons wait for the new one.
   await loadMachine(true);
+  state.machineBusy = "";
+  render();
 }
 
 async function copyInstallId() {
@@ -1976,9 +1995,14 @@ async function doUndo(u: Undo) {
       state.act = { s: "idle" };
       state.scan = { status: "idle" };
     }
-    if (state.page === "machine") {
-      state.machineNotice = { tone: "ok", text: t("done.undone.machine") };
-      void loadMachine(true);
+    if (state.page === "machine") state.machineNotice = { tone: "ok", text: t("done.undone.machine") };
+    // Whatever page it was pressed on: Tổng quan speaks of the computer's health too.
+    if (state.machine) {
+      state.machineBusy = "undo";
+      void loadMachine(true).then(() => {
+        state.machineBusy = "";
+        render();
+      });
     }
   } catch (e) {
     const f = failureCode(e);
@@ -2361,8 +2385,8 @@ async function start() {
   });
   await api.onQuickDone((r) => {
     // A complete scan speaks for the places it covers; checks and other scans keep what they found.
-    if (!r.stopped && !r.unchecked && r.scope !== "folder") for (const [p, l] of state.live) if (l.scan) state.live.delete(p);
-    for (const h of r.hits) if ((state.live.get(h.path)?.at ?? 0) <= r.started) found(h, r.started, true);
+    if (!r.stopped && !r.unchecked && r.scope !== "folder") for (const [p, l] of state.live) if (l.until) state.live.delete(p);
+    for (const h of r.hits) if ((state.live.get(h.path)?.at ?? 0) <= r.started) found(h, r.started, r.at);
     Object.assign(state.quick, { running: false, stopping: false, waiting: false, defender: false, result: r });
     // The band reads the new history entry (folder and stopped scans keep older findings).
     void refreshHistory();

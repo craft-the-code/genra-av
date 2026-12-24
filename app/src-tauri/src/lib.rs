@@ -508,8 +508,12 @@ struct HistoryView {
 
 /// The files the history says something was found in and that are gone.
 fn missing(entries: &[Entry]) -> Vec<String> {
-    let checked = entries.iter().filter(|e| matches!(e.kind, Kind::Check | Kind::Quarantine) && e.verdict.is_some()).filter_map(|e| e.path.as_deref());
-    let paths: std::collections::BTreeSet<&str> = checked.chain(entries.iter().flat_map(|e| &e.items).map(|i| i.path.as_str())).collect();
+    let known = entries.iter().filter(|e| e.verdict.is_some() && e.kind != Kind::QuickScan);
+    let paths: std::collections::BTreeSet<&str> = known
+        .flat_map(|e| e.path.iter().chain(&e.sources))
+        .chain(entries.iter().flat_map(|e| &e.items).map(|i| &i.path))
+        .map(String::as_str)
+        .collect();
     paths
         .into_iter()
         .filter(|p| matches!(std::fs::symlink_metadata(p), Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)))
@@ -706,7 +710,6 @@ fn hit_item(h: &ScanResult) -> HitItem {
         verdict: h.report.verdict,
         family: top.map(|f| f.family.clone()),
         hash_only: h.hash_only,
-        settled: false,
     }
 }
 
@@ -720,7 +723,7 @@ fn recheck_hit(st: St, entry_id: String, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .entries
         .iter()
-        .any(|e| e.id == entry_id && (e.items.iter().any(|i| i.path == path) || (matches!(e.kind, Kind::Check | Kind::Quarantine) && e.path.as_deref() == Some(&path))));
+        .any(|e| e.id == entry_id && e.names(&path));
     if !listed {
         return Err("not_allowed".into());
     }
