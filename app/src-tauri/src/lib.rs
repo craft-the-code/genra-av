@@ -61,6 +61,9 @@ struct AppState {
     guard: Mutex<guard::Status>,
     /// The window's language, for texts Rust shows itself (notifications, the Explorer menu).
     lang: Mutex<String>,
+    /// Files Explorer asked to check that the window has not taken yet. Five files picked together
+    /// start Genra five times, and the first ones may come before the window can listen.
+    opened: Mutex<Vec<PathBuf>>,
     /// Online lookup answers by hash prefix (off in this build, see lookup.rs).
     lookup: lookup::Cache,
 }
@@ -189,12 +192,18 @@ fn rules_info(st: St) -> RulesInfo {
     }
 }
 
-/// A file passed on the command line (`genra-av-app <file>`, later "Open with Genra AV").
+/// Files passed on the command line, by the first start or by "Kiểm tra bằng Genra AV" while Genra
+/// runs. Each is given to the window once.
 #[tauri::command]
-fn launch_path(st: St) -> Option<String> {
-    let p = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_file())?;
-    st.allow(&p);
-    Some(p.to_string_lossy().into_owned())
+fn take_opened(st: St) -> Vec<String> {
+    let paths = st.opened.lock().map(|mut o| std::mem::take(&mut *o)).unwrap_or_default();
+    paths
+        .iter()
+        .map(|p| {
+            st.allow(p);
+            p.to_string_lossy().into_owned()
+        })
+        .collect()
 }
 
 /// The open dialog runs here, not in the window, so the picked path joins the allowlist.
@@ -1144,8 +1153,10 @@ pub fn run() {
             }
             if let Some(p) = shell::file_arg(&argv, &cwd)
                 && let Some(st) = app.try_state::<AppState>() {
-                    st.allow(&p);
-                    let _ = app.emit("open-path", p.to_string_lossy().into_owned());
+                    if let Ok(mut o) = st.opened.lock() {
+                        o.push(p);
+                    }
+                    let _ = app.emit("opened", ());
                 }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -1172,6 +1183,7 @@ pub fn run() {
                 guard: Mutex::new(guard::Status::default()),
                 lang: Mutex::new("vi".into()),
                 lookup: lookup::Cache::default(),
+                opened: Mutex::new(std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_file()).into_iter().collect()),
                 settings: Mutex::new(settings),
                 quick_running: AtomicBool::new(false),
                 quick_stop: AtomicBool::new(false),
@@ -1233,7 +1245,7 @@ pub fn run() {
             check_update,
             install_update,
             rules_info,
-            launch_path,
+            take_opened,
             pick_file,
             scan_file,
             plan_repair,

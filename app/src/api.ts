@@ -157,7 +157,8 @@ export interface GuardUsb { drive: string; done: boolean; hits: number }
 export interface ShellMenu { supported: boolean; on: boolean; error: string | null }
 
 export const rulesInfo = () => invoke<RulesInfo>("rules_info");
-export const launchPath = () => invoke<string | null>("launch_path");
+/** Files Explorer asked Genra to check and the window has not taken yet, each given once. */
+export const takeOpened = () => invoke<string[]>("take_opened");
 export const pickFile = () => invoke<string | null>("pick_file");
 export const scanFile = (path: string) => invoke<ScanResult>("scan_file", { path });
 /** One step "Dọn sạch giúp tôi" will take, computed before the press. */
@@ -209,8 +210,8 @@ export const onQuickDone = (f: (r: QuickResult) => void): Promise<UnlistenFn> =>
 export const onRepairProgress = (f: (p: RepairProgress) => void): Promise<UnlistenFn> =>
   listen<RepairProgress>("repair-progress", (e) => f(e.payload));
 export const onRulesChanged = (f: () => void): Promise<UnlistenFn> => listen("rules-changed", () => f());
-/** A file sent to the running Genra ("Kiểm tra bằng Genra AV" while the window is open). */
-export const onOpenPath = (f: (path: string) => void): Promise<UnlistenFn> => listen<string>("open-path", (e) => f(e.payload));
+/** A file waits in `takeOpened` ("Kiểm tra bằng Genra AV" while Genra runs). */
+export const onOpened = (f: () => void): Promise<UnlistenFn> => listen("opened", () => f());
 export const onGuardHit = (f: (r: ScanResult) => void): Promise<UnlistenFn> => listen<ScanResult>("guard-hit", (e) => f(e.payload));
 export const onGuardStatus = (f: (s: GuardStatus) => void): Promise<UnlistenFn> => listen<GuardStatus>("guard-status", (e) => f(e.payload));
 export interface GuardBlocked { name: string; place: string }

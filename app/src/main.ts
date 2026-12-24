@@ -6,6 +6,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import * as api from "./api";
 import type { Failure, QuickResult, RepairDone, RepairNeedsExcel, RepairNotDone, RepairView, ScanResult, Severity, Undo } from "./api";
 import { icon, line, mark, trigramPattern, type Tone } from "./icons";
+import { reason } from "./errors";
+import { morphChildren } from "./morph";
 import { asksBeforeRestore, attention, conclude, entryScope, isSure, repairKind, worstFirst, type ScanScope } from "./verdict";
 import { t, setLang, getLang, type Lang } from "./i18n";
 
@@ -15,7 +17,11 @@ type ScanState =
   | { status: "idle" }
   | { status: "busy"; name: string; slow: boolean; token: number }
   | { status: "done"; result: ScanResult }
-  | { status: "error"; code: string; detail: string };
+  | { status: "error"; code: string; detail: string }
+  /** Several files at once (dropped together, or picked together in File Explorer). */
+  | { status: "list" };
+/** One file of those being checked; neither `result` nor `error` while it waits its turn. */
+type Opened = { path: string; result?: ScanResult; error?: string };
 type Act =
   | { s: "idle" }
   | { s: "working"; what: "clean" | "quarantine" }
@@ -28,7 +34,7 @@ type Act =
   | { s: "quarantined"; q: api.Quarantined };
 type ReportState = { open: boolean; note: string; status: "idle" | "sending" | "done" | "error"; error: string };
 /** `restored`: a file just taken back from quarantine, with what can be done about it next. */
-type Notice = { tone: Tone; text: string; restored?: string } | null;
+type Notice = { tone: Tone; text: string; restored?: string; detail?: string } | null;
 
 const PAGES: { id: Page; icon: string }[] = [
   { id: "overview", icon: "house" },
@@ -39,6 +45,9 @@ const PAGES: { id: Page; icon: string }[] = [
 /** A read that has not come back after this long is almost always the OS permission prompt. */
 const PERMISSION_WAIT_MS = 3000;
 const HISTORY_ROWS = 5;
+const LIST_ROWS = 10;
+/** Files File Explorer hands over one by one belong together when they come this close to each other. */
+const TOGETHER_MS = 2000;
 
 const state = {
   page: "overview" as Page,
@@ -59,6 +68,10 @@ const state = {
   onlineLookup: null as api.OnlineLookup | null,
   scan: { status: "idle" } as ScanState,
   act: { s: "idle" } as Act,
+  /** The files asked for together, and whether they are being checked now. */
+  opened: { items: [] as Opened[], running: false, at: 0, all: false },
+  /** Files asked for while a repair runs or waits for Excel: checked when the user says so after it. */
+  later: [] as string[],
   details: false,
   report: { open: false, note: "", status: "idle", error: "" } as ReportState,
   quick: {
@@ -88,7 +101,7 @@ const state = {
   machineError: "",
   /** The health fix or startup item being changed right now. */
   machineBusy: "",
-  machineNotice: null as { tone: Tone; text: string; undo?: Undo } | null,
+  machineNotice: null as { tone: Tone; text: string; undo?: Undo; detail?: string } | null,
   startupAll: false,
   repairProgress: null as api.RepairProgress | null,
   /** Mock 5, "Soạn lời nhắn": a ready message for whoever sent the file, editable, then copied. */
@@ -107,6 +120,7 @@ const state = {
   loaded: { history: false, rules: false, settings: false },
 };
 let scanToken = 0;
+let openRun = 0;
 
 // ---------- helpers
 
@@ -210,6 +224,11 @@ function failureCode(e: unknown): Failure {
   if (e && typeof e === "object" && "code" in e) return e as Failure;
   return { kind: "failed", code: "other", detail: String(e) };
 }
+
+/** Why something failed, as a sentence; the system's own words go under `tech`. */
+const why = (detail: string) => t(`why.${reason(detail)}`);
+const tech = (detail?: string) =>
+  detail ? `<details class="tech"><summary data-fid="tech">${esc(t("why.tech"))}</summary><code class="mono">${esc(detail)}</code></details>` : "";
 
 // ---------- theme
 
@@ -405,7 +424,7 @@ function band(): string {
       }
     }
   }
-  if (q.error) text.push(t("band.error", { detail: q.error }));
+  if (q.error) text.push(t("band.error", { detail: why(q.error) }));
   // The usual scan stays the one button; the wider ones sit beside it as quiet links.
   const more =
     q.running || state.custom.open || !state.loaded.history
@@ -417,7 +436,7 @@ function band(): string {
       : tn === "mark"
         ? `<div class="band-mark">${q.waiting ? line("lock", 30) : mark}</div>`
         : icon(tn);
-  return `<section class="band${ok ? " ok" : ""}" aria-labelledby="band-title" aria-live="polite">
+  return `<section class="band${ok ? " ok" : ""}" aria-labelledby="band-title">
     ${trigramPattern}
     <div class="band-icon">${glyph}</div>
     <div class="band-body">
@@ -681,7 +700,7 @@ function noticeBlock(): string {
     ? `<span class="actions"><button class="link" data-action="check-path" data-path="${esc(n.restored)}" data-fid="restored-check">${esc(t("restored.check"))}</button>
       <button class="link" data-action="trust" data-path="${esc(n.restored)}" data-fid="restored-trust"${busyAttr("trust")}>${esc(t("trust.action"))}</button></span>`
     : "";
-  return `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}${next}</span></div>`;
+  return `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}${tech(n.detail)}${next}</span></div>`;
 }
 
 /** Days a repair or quarantine stays undoable (KEEP_DAYS in the journal and quarantine). */
@@ -746,8 +765,8 @@ function overview(): string {
 // ---------- Kiểm tra tệp
 
 function dropZone(): string {
-  return `<section class="drop${state.dragOver ? " over" : ""}" aria-labelledby="drop-title">
-    <h2 id="drop-title">${esc(state.dragOver ? t("scan.drop.release") : t("scan.drop.title"))}</h2>
+  return `<section class="drop" aria-labelledby="drop-title">
+    <h2 id="drop-title">${esc(t("scan.drop.title"))}</h2>
     <p>${esc(t("scan.drop.hint"))}</p>
     <button class="link" data-action="pick" data-fid="pick">${esc(t("scan.drop.pick"))}</button>
   </section>`;
@@ -826,7 +845,7 @@ function reportPanel(): string {
     <p class="muted caption" style="margin:0 0 10px">${esc(t("report.privacy"))}</p>
     <label for="report-note">${esc(t("report.note"))}</label>
     <textarea id="report-note" data-fid="report-note" maxlength="2000" placeholder="${esc(t("report.note.placeholder"))}">${esc(rp.note)}</textarea>
-    ${rp.status === "error" ? `<div class="notice warn" role="alert">${icon("warn")}<span>${esc(t("report.error", { detail: rp.error }))}</span></div>` : ""}
+    ${rp.status === "error" ? `<div class="notice warn" role="alert">${icon("warn")}<span>${esc(t("report.error", { detail: why(rp.error) }))}</span></div>` : ""}
     <div class="actions" style="margin-top:10px">
       <button class="btn" data-action="report-send" data-fid="report-send"${sending ? " disabled" : ""}>${esc(sending ? t("report.sending") : t("report.send"))}</button>
       <button class="link" data-action="report-cancel" data-fid="report-cancel">${esc(t("report.cancel"))}</button>
@@ -895,7 +914,7 @@ function threatResult(r: ScanResult): string {
     )}</p></div>`;
   else if (a.s === "failed")
     status = `<div class="notice warn" role="alert">${icon("warn")}<span><strong>${esc(t("failed.title"))}.</strong> ${esc(
-      a.f.code === "not_allowed" ? t("scan.error.not_allowed") : t("failed.text", { detail: a.f.detail }),
+      a.f.code === "not_allowed" ? t("scan.error.not_allowed") : t("failed.text", { detail: why(a.f.detail) }),
     )}</span></div>`;
   // Not put back yet: the one thing to press is the undo the text speaks of.
   const stuck = a.s === "not_done" && !a.v.rolled_back ? a.v.report.group_id : "";
@@ -1107,6 +1126,7 @@ function excelResult(a: Extract<Act, { s: "excel" }>): string {
       <div class="actions">
         <button class="btn primary" data-action="close-excel" data-fid="close-excel"${a.asked === "genra" || a.continuing ? " disabled" : ""}>${esc(t("excel.close"))}</button>
         <button class="btn" data-action="excel-self" data-fid="excel-self"${a.asked !== "none" || a.continuing ? " disabled" : ""}>${esc(t("excel.later"))}</button>
+        <button class="link" data-action="excel-cancel" data-fid="excel-cancel"${a.continuing ? " disabled" : ""}>${esc(t("excel.cancel"))}</button>
       </div>
     </div>
   </section>`;
@@ -1132,6 +1152,60 @@ function quarantinedResult(q: api.Quarantined): string {
   </section>`;
 }
 
+/** Files that came while a repair was under way: said, kept, and one press away once it is over. */
+function laterBlock(): string {
+  const n = state.later.length;
+  if (!n) return "";
+  return `<div class="card inset tell">${line("file-check")}<span>${esc(t(repairBusy() ? "later.waiting" : "later.ready", { n }))}</span>${
+    repairBusy() ? "" : `<button class="btn small push" data-action="later-open" data-fid="later-open">${esc(t("later.open"))}</button>`
+  }</div>`;
+}
+
+/** "Đã kiểm tra 5 tệp · 1 tệp cần xử lý": files that need the user first, each one press away. */
+function openedList(): string {
+  const { items, running, all } = state.opened;
+  const done = items.filter((i) => i.result || i.error).length;
+  const open = new Set(remainingHits().map((h) => h.path));
+  const rank = (i: Opened) => (i.result && isThreat(i.result) ? (isSure(i.result) ? 0 : 1) : i.error ? 2 : i.result?.not_checked.length ? 3 : i.result ? 4 : 5);
+  const sorted = items.map((i, at) => ({ i, at })).sort((a, b) => rank(a.i) - rank(b.i) || a.at - b.at).map((x) => x.i);
+  const bad = items.filter((i) => open.has(i.path)).length;
+  const unsure = items.filter((i) => (i.error && i.error !== "not_a_file") || i.result?.not_checked.length).length;
+  const tn: Tone = items.some((i) => open.has(i.path) && i.result && isSure(i.result)) ? "bad" : bad ? "warn" : unsure ? "soon" : "ok";
+  const shown = all ? sorted : sorted.slice(0, Math.max(LIST_ROWS, items.filter((i) => rank(i) < 2).length));
+  const rows = shown
+    .map((i, n) => {
+      const r = i.result;
+      const threat = !!r && isThreat(r);
+      const partial = !!r && !threat && r.not_checked.length > 0;
+      const said = r
+        ? threat && !open.has(i.path)
+          ? t("list.handled")
+          : partial
+            ? t("status.partial")
+            : [statusWord(r), threat && !r.hash_only ? familyName(topFinding(r)?.family ?? "") : ""].filter(Boolean).join(" · ")
+        : i.error === "not_a_file"
+          ? t("list.folder")
+          : i.error
+            ? i.error === "too_large"
+              ? t("scan.error.too_large")
+              : why(i.error)
+            : t("list.waiting");
+      const mark = !r && !i.error ? '<span class="spinner small" aria-hidden="true"></span>' : icon(r && threat ? tone(r) : partial || i.error ? "soon" : "ok");
+      const act = open.has(i.path) ? `<button class="link" data-action="hit-open" data-path="${esc(i.path)}" data-fid="list-${n}">${esc(t("hits.open"))}<span class="sr-only"> ${esc(baseName(i.path))}</span></button>` : "<span></span>";
+      return `<li class="row">${mark}<div class="row-text"><div class="row-name" title="${esc(i.path)}">${esc(baseName(i.path))}</div><div class="row-sub">${esc(said)}</div></div>${act}</li>`;
+    })
+    .join("");
+  const more =
+    items.length > shown.length || all
+      ? `<button class="link quiet" data-action="list-all" data-fid="list-all">${esc(all ? t("history.less") : t("history.more", { n: items.length }))}</button>`
+      : "";
+  const title = running ? t("list.running", { done, n: items.length }) : bad ? t("list.bad", { n: items.length, bad }) : unsure ? t("list.unsure", { n: items.length, unsure }) : t("list.clear", { n: items.length });
+  return `<section class="card hits" aria-labelledby="list-title">
+    <div class="list-head">${running ? '<div class="spinner" aria-hidden="true"></div>' : icon(tn)}<h2 id="list-title">${esc(title)}</h2></div>
+    <ul class="rows">${rows}</ul>${more}
+  </section>`;
+}
+
 function scanPage(): string {
   const s = state.scan;
   const a = state.act;
@@ -1146,6 +1220,8 @@ function scanPage(): string {
   } else if (a.s === "quarantined") {
     body = quarantinedResult(a.q);
     showDrop = false;
+  } else if (s.status === "list") {
+    body = openedList();
   } else if (s.status === "busy") {
     body = s.slow
       ? `<section class="card hero result info">${line("lock", 40)}<div class="result-body"><div class="result-head"><h2>${esc(t("scan.waiting"))}</h2><p>${esc(
@@ -1154,9 +1230,9 @@ function scanPage(): string {
       : `<section class="card hero"><div class="notice"><div class="spinner" aria-hidden="true"></div><span>${esc(t("scan.busy", { name: s.name }))}</span></div></section>`;
   } else if (s.status === "error") {
     const known = ["too_large", "not_a_file", "not_allowed"];
-    const msg = known.includes(s.code) ? t(`scan.error.${s.code}`) : t("scan.error.other", { detail: s.detail });
+    const msg = known.includes(s.code) ? t(`scan.error.${s.code}`) : t("scan.error.other", { detail: why(s.detail) });
     body = `<section class="card hero result warning" aria-labelledby="res-title">${icon("warn")}
-      <div class="result-body"><div class="result-head"><h2 id="res-title">${esc(t("scan.error.title"))}</h2><p>${esc(msg)}</p></div></div></section>`;
+      <div class="result-body"><div class="result-head"><h2 id="res-title">${esc(t("scan.error.title"))}</h2><p>${esc(msg)}</p></div>${known.includes(s.code) ? "" : tech(s.detail)}</div></section>`;
   } else if (s.status === "done") {
     if (isThreat(s.result)) {
       body = threatResult(s.result);
@@ -1165,7 +1241,7 @@ function scanPage(): string {
   }
   return `<h1 tabindex="-1">${esc(t("scan.title"))}</h1>
     ${noticeBlock()}
-    <div class="stack">${showDrop ? dropZone() : ""}<div role="status" aria-live="polite">${body}</div></div>`;
+    <div class="stack">${showDrop ? dropZone() : ""}<div role="status" aria-live="polite">${body}</div>${laterBlock()}</div>`;
 }
 
 // ---------- Máy của bạn (mock 6)
@@ -1209,7 +1285,7 @@ function machinePage(): string {
   const loading = !m && (state.machineLoading || !state.machineError);
   const look = m ? attention(m.health) : [];
   const todo = m ? look.length + m.startup.filter((s) => s.can_disable).length : 0;
-  const sub = loading ? t("machine.loading") : m ? (todo ? t("machine.sub.todo", { n: todo }) : t("machine.sub.ok")) : t("machine.error", { detail: state.machineError });
+  const sub = loading ? t("machine.loading") : m ? (todo ? t("machine.sub.todo", { n: todo }) : t("machine.sub.ok")) : t("machine.error", { detail: why(state.machineError) });
 
   const cards = m
     ? look
@@ -1270,7 +1346,7 @@ function machinePage(): string {
 
   const n = state.machineNotice;
   const notice = n
-    ? `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}</span>${
+    ? `<div class="notice ${n.tone}" role="status">${icon(n.tone)}<span>${esc(n.text)}${tech(n.detail)}</span>${
         n.undo ? `<button class="link with-icon" data-action="undo" data-type="${n.undo.type}" data-id="${esc(n.undo.id)}" data-fid="machine-undo"${busyAttr(`undo:${n.undo.id}`)}>${line("undo-2", 16)}${esc(t("history.undo"))}</button>` : ""
       }</div>`
     : "";
@@ -1315,7 +1391,7 @@ function autostartToggle(): string {
   return `<label class="toggle"><input type="checkbox" name="autostart" data-fid="autostart"${a?.on ? " checked" : ""}${state.pending.has("autostart") || !a ? " disabled" : ""}>
     <span class="switch" aria-hidden="true"></span>
     <span><span class="toggle-title">${esc(t("settings.autostart"))}</span><span class="row-sub">${esc(
-      a?.error ? t("settings.autostart.error", { detail: a.error }) : t("settings.autostart.text"),
+      a?.error ? t("settings.autostart.error", { detail: why(a.error) }) : t("settings.autostart.text"),
     )}</span></span></label>`;
 }
 
@@ -1335,7 +1411,7 @@ function shellMenuToggle(): string {
   return `<label class="toggle"><input type="checkbox" name="shell_menu" data-fid="shell-menu"${m.on ? " checked" : ""}${state.pending.has("shell-menu") ? " disabled" : ""}>
     <span class="switch" aria-hidden="true"></span>
     <span><span class="toggle-title">${esc(t("settings.shell_menu"))}</span><span class="row-sub">${esc(
-      m.error ? t("settings.shell_menu.error", { detail: m.error }) : t("settings.shell_menu.text"),
+      m.error ? t("settings.shell_menu.error", { detail: why(m.error) }) : t("settings.shell_menu.text"),
     )}</span></span></label>`;
 }
 
@@ -1503,20 +1579,36 @@ function updateDialog(): string {
   </div>`;
 }
 
+/** What a screen reader hears of a scan: when it starts, waits for permission and ends, not each file. */
+function spoken(): string {
+  const q = state.quick;
+  if (q.running) return t(q.waiting ? "band.waiting.title" : q.scope === "full" ? "band.running.full" : q.scope === "folder" ? "band.running.folder" : "band.running.title");
+  const r = q.result;
+  if (!r) return "";
+  return r.hits.length ? t("history.quick.hits", { files: nf(r.files_seen), hits: r.hits.length }) : t(r.stopped ? "history.quick.stopped" : r.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(r.files_seen), n: nf(r.unchecked) });
+}
+
+/** Lies over whatever is on screen while a file is held above the window; nothing under it changes
+ * until the file is let go. */
+const dropLayer = () => (state.dragOver ? `<div class="drop-layer" aria-hidden="true"><div>${line("file-check", 40)}<p>${esc(t("scan.drop.release"))}</p></div></div>` : "");
+
 function render(focusHeading = false) {
   const active = document.activeElement as HTMLElement | null;
   const fid = active?.dataset?.fid;
   // A mouse click should not leave a keyboard focus ring behind after the re-render.
   const ring = !!active?.matches(":focus-visible");
   const scrollTop = root.querySelector(".main")?.scrollTop ?? 0;
-  root.innerHTML = `<div class="shell"${state.updateDialog ? " inert" : ""}>${sidebar()}<main class="main"><div class="page">${page()}</div></main></div>${updateDialog()}`;
+  const next = document.createElement("template");
+  next.innerHTML = `<div class="shell"${state.updateDialog ? " inert" : ""}>${sidebar()}<main class="main"><div class="page">${page()}</div></main></div><div class="sr-only" role="status">${esc(spoken())}</div>${dropLayer()}${updateDialog()}`;
+  morphChildren(root, next.content);
   const main = root.querySelector<HTMLElement>(".main")!;
   if (focusHeading) {
     main.scrollTop = 0;
     root.querySelector<HTMLElement>("h1")?.focus();
   } else {
     main.scrollTop = scrollTop;
-    if (fid) root.querySelector<HTMLElement>(`[data-fid="${fid}"]`)?.focus({ preventScroll: true, focusVisible: ring } as FocusOptions);
+    // Only when the focused control was replaced; one that stayed keeps its focus by itself.
+    if (fid && document.activeElement !== active) root.querySelector<HTMLElement>(`[data-fid="${fid}"]`)?.focus({ preventScroll: true, focusVisible: ring } as FocusOptions);
   }
 }
 
@@ -1564,39 +1656,112 @@ function resetResult() {
   state.notice = null;
 }
 
-async function scanPath(path: string) {
-  const token = ++scanToken;
+/** A repair is running or waits for Excel: nothing else takes its screen, or it would stop short. */
+const repairBusy = () => state.act.s === "working" || state.act.s === "excel";
+
+const scanPath = (path: string) => openFiles([path]);
+
+/** Files handed over by File Explorer; true when there were any. */
+async function takeOpened(): Promise<boolean> {
+  const paths = await api.takeOpened().catch(() => [] as string[]);
+  if (paths.length) void openFiles(paths, true);
+  return paths.length > 0;
+}
+
+/** Checks the files the user asked for: one gets its own result, several get a list, folders are
+ * scanned. `join`: files that come one by one but were picked together. */
+async function openFiles(paths: string[], join = false) {
+  const o = state.opened;
+  if (repairBusy()) {
+    for (const p of paths) if (!state.later.includes(p)) state.later.push(p);
+    state.page = "scan";
+    return render();
+  }
+  const together = join && o.items.length > 0 && (o.running || Date.now() - o.at < TOGETHER_MS);
+  if (!together) Object.assign(o, { items: [], all: false });
+  for (const path of paths) if (!o.items.some((i) => i.path === path)) o.items.push({ path });
+  o.at = Date.now();
   state.page = "scan";
   resetResult();
-  state.scan = { status: "busy", name: baseName(path), slow: false, token };
+  if (o.items.length > 1) state.scan = { status: "list" };
+  if (together && o.running) return render();
+
+  const token = ++scanToken;
+  // Its own count: looking at a file already found meanwhile must not end the check of the others.
+  const run = ++openRun;
+  o.running = true;
   render(true);
-  // Reading a file in Downloads/Desktop/Documents can wait on the macOS permission prompt.
-  setTimeout(() => {
-    if (state.scan.status === "busy" && state.scan.token === token) {
-      state.scan.slow = true;
+  for (let item = o.items[0]; item; item = o.items.find((i) => !i.result && !i.error) as Opened) {
+    if (o.items.length === 1 && token === scanToken) {
+      state.scan = { status: "busy", name: baseName(item.path), slow: false, token };
       render();
     }
-  }, PERMISSION_WAIT_MS);
-  try {
-    const result = await api.scanFile(path);
-    if (token !== scanToken) return;
-    state.scan = { status: "done", result };
-    void loadPlan(result);
-  } catch (e) {
-    if (token !== scanToken) return;
-    const detail = String(e);
-    const code = ["too_large", "not_a_file", "not_allowed"].includes(detail) ? detail : "other";
-    state.scan = { status: "error", code, detail };
+    // Reading a file in Downloads/Desktop/Documents can wait on the macOS permission prompt.
+    const slow = setTimeout(() => {
+      if (state.scan.status === "busy" && state.scan.token === token) {
+        state.scan.slow = true;
+        render();
+      }
+    }, PERMISSION_WAIT_MS);
+    try {
+      item.result = await api.scanFile(item.path);
+    } catch (e) {
+      item.error = String(e) || "?";
+    }
+    clearTimeout(slow);
+    if (run !== openRun) return;
+    o.at = Date.now();
+    if (state.scan.status === "list") render();
   }
-  render(true);
+  o.running = false;
+  finishOpened(token === scanToken);
+}
+
+/** `shown`: the screen is still this check's; otherwise the user is looking at another file. */
+function finishOpened(shown: boolean) {
+  const { items } = state.opened;
+  const folders = items.filter((i) => i.error === "not_a_file").map((i) => i.path);
+  if (items.length === 1 && !folders.length) {
+    if (!shown) return void refreshHistory();
+    const { result, error = "" } = items[0];
+    if (result) {
+      state.scan = { status: "done", result };
+      void loadPlan(result);
+    } else state.scan = { status: "error", code: ["too_large", "not_allowed"].includes(error) ? error : "other", detail: error };
+  } else {
+    // They wait on Tổng quan too, so looking at one does not lose the others.
+    const found = items.flatMap((i) => (i.result && isThreat(i.result) ? [i.result] : []));
+    const paths = new Set(found.map((r) => r.path));
+    state.guardHits = [...found, ...state.guardHits.filter((h) => !paths.has(h.path))];
+    for (const p of paths) state.quick.handled.delete(p);
+    if (shown) state.scan = { status: "list" };
+  }
+  if (folders.length) void openFolders(folders, shown && folders.length === items.length);
+  render(shown);
   void refreshHistory();
 }
 
+/** Folders dropped on the window: the custom scan, without going through its card. */
+async function openFolders(folders: string[], alone: boolean) {
+  if (alone) {
+    state.scan = { status: "idle" };
+    state.page = "overview";
+  }
+  if (state.quick.running) {
+    state.notice = { tone: "warn", text: t("list.folder.busy") };
+    return render();
+  }
+  state.custom.folders = folders;
+  await startQuick("folder");
+}
+
+/** Shows a file already checked. While a repair is under way its own screen stays (and shows). */
 function showResult(result: ScanResult) {
+  state.page = "scan";
+  if (repairBusy()) return;
   scanToken++;
   resetResult();
   state.scan = { status: "done", result };
-  state.page = "scan";
   void loadPlan(result);
 }
 
@@ -1695,7 +1860,7 @@ async function closeExcel() {
   try {
     await api.closeExcel();
   } catch (e) {
-    a.error = t("excel.failed", { detail: String(e) });
+    a.error = t("excel.failed");
     a.asked = "self";
     render();
   }
@@ -1738,7 +1903,7 @@ async function machineChange(busy: string, run: () => Promise<api.RunReport>, do
       ? { tone: "ok", text: changed ? done : tr(r.steps[0]?.detail_vi ?? r.detail_vi, r.steps[0]?.detail_en ?? r.detail_en), undo: changed ? { type: "group", id: r.group_id } : undefined }
       : { tone: "warn", text: tr(r.detail_vi, r.detail_en) };
   } catch (e) {
-    state.machineNotice = { tone: "warn", text: t("machine.change.failed", { detail: String(e) }) };
+    state.machineNotice = { tone: "warn", text: t("machine.change.failed", { detail: why(String(e)) }), detail: String(e) };
   }
   state.machineBusy = "";
   state.machine = null;
@@ -1809,9 +1974,9 @@ async function doUndo(u: Undo) {
     }
   } catch (e) {
     const f = failureCode(e);
-    const text = f.code === "clean_changed" ? t("undo.clean_changed") : t("undo.failed", { detail: f.detail });
+    const text = f.code === "clean_changed" ? t("undo.clean_changed") : t("undo.failed", { detail: why(f.detail) });
     if (state.act.s === "repaired") state.act.error = text;
-    else state.notice = { tone: "warn", text };
+    else state.notice = { tone: "warn", text, detail: f.code === "clean_changed" ? undefined : f.detail };
   }
   if (state.act.s === "repaired") state.act.undoing = false;
   state.restoring = "";
@@ -1852,7 +2017,8 @@ async function trust(path: string) {
       state.act = { s: "idle" };
     }
   } catch (e) {
-    state.notice = { tone: "warn", text: String(e) === "malware" ? t("trust.malware") : String(e) === "changed" ? t("trust.changed") : t("trust.failed", { detail: String(e) }) };
+    const known = ["malware", "changed"].includes(String(e));
+    state.notice = { tone: "warn", text: known ? t(`trust.${String(e)}`) : t("trust.failed", { detail: why(String(e)) }), detail: known ? undefined : String(e) };
   }
   render();
 }
@@ -1970,6 +2136,13 @@ root.addEventListener("click", (ev) => {
     case "close-excel":
       void closeExcel();
       break;
+    case "excel-cancel":
+      // Nothing has changed yet, so there is nothing to put back; the file's own screen returns.
+      if (state.act.s === "excel" && !state.act.continuing) {
+        state.act = { s: "idle" };
+        render(true);
+      }
+      break;
     case "excel-self":
       if (state.act.s === "excel") {
         state.act.asked = "self";
@@ -2051,6 +2224,13 @@ root.addEventListener("click", (ev) => {
         });
       break;
     }
+    case "later-open":
+      void openFiles(state.later.splice(0));
+      break;
+    case "list-all":
+      state.opened.all = !state.opened.all;
+      render();
+      break;
     case "hits-all":
       state.hitsAll = !state.hitsAll;
       render();
@@ -2184,6 +2364,8 @@ async function start() {
     if (state.page === "overview") render();
   });
   await api.onQuickDone((r) => {
+    // Dealt with before this scan ended: not to come back when the list of handled files starts over.
+    state.guardHits = state.guardHits.filter((h) => !state.quick.handled.has(h.path));
     Object.assign(state.quick, { running: false, stopping: false, waiting: false, defender: false, result: r, handled: new Set<string>() });
     // The band reads the new history entry (folder and stopped scans keep older findings).
     void refreshHistory();
@@ -2193,7 +2375,7 @@ async function start() {
     state.repairProgress = p;
     if (state.page === "scan" && (state.act.s === "working" || state.act.s === "excel")) render();
   });
-  await api.onOpenPath((path) => void scanPath(path));
+  await api.onOpened(() => void takeOpened());
   await api.onGuardStatus((g) => {
     state.guard = g;
     render();
@@ -2216,7 +2398,7 @@ async function start() {
   });
   await api.onDropped((paths) => {
     state.dragOver = false;
-    if (paths.length) void scanPath(paths[0]);
+    if (paths.length) void openFiles(paths);
     else render();
   });
 
@@ -2262,22 +2444,16 @@ async function start() {
     })
     .catch(() => {});
 
-  const launched = await api.launchPath();
-  if (launched) void scanPath(launched);
+  const launched = await takeOpened();
   // J7: the first quick scan runs by itself; after that it is one press on Tổng quan.
-  else if (!hist.entries.some((e) => e.kind === "quick_scan")) void startQuick();
+  if (!launched && !hist.entries.some((e) => e.kind === "quick_scan")) void startQuick();
 
   // Hover feedback only; the drop itself arrives as "dropped" after Rust has allowed the paths.
   await getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
     if (p.type === "enter" || p.type === "over") {
-      if (!state.dragOver || state.page !== "scan") {
+      if (!state.dragOver) {
         state.dragOver = true;
-        if (state.page !== "scan" || state.scan.status === "done" || state.act.s !== "idle") {
-          state.page = "scan";
-          resetResult();
-          state.scan = { status: "idle" };
-        }
         render();
       }
     } else if (p.type === "leave") {

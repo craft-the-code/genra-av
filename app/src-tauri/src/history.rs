@@ -130,7 +130,11 @@ impl History {
 
     pub fn push(&mut self, e: Entry) -> Result<()> {
         self.entries.insert(0, e);
-        self.entries.truncate(KEEP);
+        while self.entries.len() > KEEP {
+            // Checking many files at once must not push out an undo, or the last scan.
+            let i = self.entries.iter().rposition(|e| e.kind == Kind::Check).unwrap_or(self.entries.len() - 1);
+            self.entries.remove(i);
+        }
         self.save()
     }
 
@@ -165,6 +169,19 @@ mod tests {
         let again = History::load(&dir);
         assert_eq!(again.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
         assert!(again.entries[0].undone);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_checks_do_not_push_out_an_undo() {
+        let dir = std::env::temp_dir().join(format!("genra-app-history-full-{}", std::process::id()));
+        let mut h = History { path: dir.join("history.json"), entries: Vec::new() };
+        h.push(Entry { undo: Some(Undo::Group { id: "g".into() }), ..Entry::new(Kind::Repair, "a.xls") }).unwrap();
+        h.entries.extend((0..KEEP).map(|i| Entry::new(Kind::Check, i.to_string())));
+        h.push(Entry::new(Kind::Check, "newest")).unwrap();
+        assert_eq!(h.entries.len(), KEEP);
+        assert_eq!(h.entries[0].name, "newest");
+        assert!(h.entries.iter().any(|e| e.kind == Kind::Repair));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

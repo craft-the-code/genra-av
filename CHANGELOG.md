@@ -101,8 +101,16 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   "Bỏ qua, đừng báo nữa" beside it. Sure malware is listed first, and the done screen leads to the next file.
 - The ready-made message to a sender says "infected" for sure malware only; for a suspicious file it asks
   whether they sent it. Getting malware back from quarantine asks once more, and says not to open it.
+- Several files dropped together, or picked together in File Explorer, are all checked and listed, the ones
+  that need you first. A folder dropped on the window is scanned.
+- Failures are said in plain words with what to do; the system's own message is under "Chi tiết kỹ thuật".
 
 ### Fixed
+- The window redraws only what changed. During a scan it used to replace every button eight times a second:
+  a press on "Dừng" could be lost, and the first scan's progress bar never seemed to move.
+- Dragging a file across the window no longer closes the result on screen or ends a repair that waits for
+  Excel. Files brought in meanwhile are kept for after it, and the wait can be left with "Để sau".
+- Checking many files no longer pushes older undo entries out of the history.
 - A program or script moved to quarantine is no longer reported as "cleaned, your data is unchanged".
 - A repair that failed and could not be put back offers its "Hoàn tác" on the screen and in the history.
 - Files cleaned under another name, or moved aside by "Dọn sạch giúp tôi", are not listed as waiting again
