@@ -79,7 +79,7 @@ const PREVIEW_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 /// A repair plan that came back "close Excel first", with what the done screen needs.
 struct Pending {
     plan: genra_av_machine::repair::Plan,
-    name: String,
+    path: PathBuf,
     family: String,
 }
 
@@ -256,8 +256,9 @@ struct RepairProgress {
 }
 
 /// Runs a plan, records a finished repair in the history, keeps a plan that waits for Excel.
-fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, family: String) -> Result<RepairView, repair::Failure> {
+fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, path: PathBuf, family: String) -> Result<RepairView, repair::Failure> {
     let st = app.state::<AppState>();
+    let name = util::file_name(&path);
     let a = app.clone();
     let report = st
         .machine
@@ -267,12 +268,15 @@ fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, 
         .map_err(|e| failure("other", e))?;
     let view = repair::view(&plan, &name, &family, report);
     match &view {
-        RepairView::Done { group_id, cleaned, .. } => {
+        RepairView::Done { group_id, cleaned, xlstart, machine, .. } => {
+            // A program Windows would not let go of is still where it was: not dealt with yet.
+            let gone = !xlstart.is_empty() || machine.moved > 0;
             for p in repair::clean_paths(&view) {
                 st.allow(&p);
             }
             st.record(Entry {
                 path: cleaned.first().map(|c| c.clean_path.clone()),
+                sources: gone.then(|| path.to_string_lossy().into_owned()).into_iter().chain(cleaned.iter().map(|c| c.original_path.clone())).collect(),
                 family: Some(family.clone()),
                 files: Some(plan.steps.len() as u64),
                 undo: Some(Undo::Group { id: group_id.clone() }),
@@ -282,10 +286,19 @@ fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, 
         }
         RepairView::NeedsExcel { group_id, .. } => {
             if let Ok(mut p) = st.pending.lock() {
-                p.insert(group_id.clone(), Pending { plan, name, family });
+                p.insert(group_id.clone(), Pending { plan, path, family });
             }
         }
-        RepairView::NotDone { .. } => {}
+        // Put back as it was: nothing to keep. Otherwise its "Hoàn tác" must outlive this screen.
+        RepairView::NotDone { rolled_back: true, .. } => {}
+        RepairView::NotDone { report, .. } => {
+            st.record(Entry {
+                family: Some(family.clone()),
+                undo: Some(Undo::Group { id: report.group_id.clone() }),
+                ..Entry::new(Kind::Unfinished, name.clone())
+            });
+            st.invalidate_overview();
+        }
     }
     Ok(view)
 }
@@ -367,7 +380,7 @@ async fn repair_file(app: AppHandle, path: String) -> Result<RepairView, repair:
             repair::keep_cleanable(&mut plan);
             (plan, repair::family_of(&report))
         });
-        execute(&a, plan, util::file_name(&p), family)
+        execute(&a, plan, p, family)
     })
     .await
     .map_err(|e| failure("other", e))?
@@ -380,7 +393,7 @@ async fn continue_repair(app: AppHandle, group_id: String) -> Result<RepairView,
     tauri::async_runtime::spawn_blocking(move || {
         let st = a.state::<AppState>();
         let pending = st.pending.lock().ok().and_then(|mut p| p.remove(&group_id)).ok_or_else(|| failure("not_found", "no repair is waiting"))?;
-        execute(&a, pending.plan, pending.name, pending.family)
+        execute(&a, pending.plan, pending.path, pending.family)
     })
     .await
     .map_err(|e| failure("other", e))?
@@ -413,19 +426,21 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
     let p = st.allowed(&path).map_err(|e| failure("not_allowed", e))?;
     let rules = st.rules();
     let data = st.data.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
+    let (item, verdict) = tauri::async_runtime::spawn_blocking(move || repair::quarantine_file(&data, &rules, &p, None))
         .await
         .map_err(|e| failure("other", e))??;
-    let name = record_quarantine(&st, &item);
+    let name = record_quarantine(&st, &item, verdict);
     Ok(Quarantined { id: item.id, name })
 }
 
-/// Keeps a quarantined file in the history with its "Lấy lại"; returns the file's name.
-pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item) -> String {
+/// Keeps a quarantined file in the history with its "Lấy lại"; returns the file's name. The window
+/// asks once more before it gives sure malware back, so the verdict is kept too.
+pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item, verdict: Severity) -> String {
     let name = util::file_name(&item.original_path);
     st.record(Entry {
         path: Some(item.original_path.to_string_lossy().into_owned()),
         family: Some(item.reason.clone()),
+        verdict: Some(verdict),
         undo: Some(Undo::Quarantine { id: item.id.clone() }),
         ..Entry::new(Kind::Quarantine, name.clone())
     });
@@ -980,7 +995,7 @@ async fn report_false_positive(st: State<'_, AppState>, sha256: String, rule_id:
     post_report(&st.data, "false_positive", &sha256, rule_id, note).await
 }
 
-/// "Đừng báo tệp này nữa": the file's content as it is now is left alone from here on.
+/// "Bỏ qua, đừng báo nữa": the file's content as it is now is left alone from here on.
 #[tauri::command]
 async fn trust_file(app: AppHandle, path: String, sha256: Option<String>) -> Result<(), String> {
     let st = app.state::<AppState>();

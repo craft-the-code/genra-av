@@ -73,7 +73,7 @@ export type RepairDone = {
   xlstart: string[];
   cleaned: CleanedView[];
   skipped: number;
-  machine: { stopped: number; startup: number; unlocked: number; shown: number; left: number };
+  machine: { moved: number; stopped: number; startup: number; unlocked: number; shown: number; left: number };
   verified: boolean;
   report: RunReport;
 };
@@ -84,13 +84,15 @@ export interface ExcelStatus { running: boolean; open_documents: string[] }
 export interface Quarantined { id: string; name: string }
 
 export type Undo = { type: "quarantine"; id: string } | { type: "group"; id: string };
-export type EntryKind = "check" | "quick_scan" | "quarantine" | "repair" | "fix" | "startup_off";
+export type EntryKind = "check" | "quick_scan" | "quarantine" | "repair" | "fix" | "startup_off" | "unfinished";
 export interface Entry {
   id: string;
   at: number;
   kind: EntryKind;
   name: string;
   path?: string;
+  /** Repair: where the files it dealt with were found (`path` is the clean copy). */
+  sources?: string[];
   verdict?: Severity;
   family?: string;
   files?: number;

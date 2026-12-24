@@ -67,7 +67,7 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
   the prefix for files nothing flagged (checked by hand or by the guard), matches on the machine, and
   a match is "Đáng ngờ" (`hash.online`), never moved automatically. Setting `online_lookup`, on by default.
 
-- "Đừng báo tệp này nữa" on a suspicious file, and after taking a file back from quarantine: Genra
+- "Bỏ qua, đừng báo nữa" on a suspicious file, and after taking a file back from quarantine: Genra
   leaves that exact content alone from then on, and checks it again if it changes. The list stays on
   the computer and is shown in Cài đặt. A file rated malware can only be trusted after it was
   quarantined and taken back; the folder guard leaves a file just taken back where it is, and says so.
@@ -97,8 +97,16 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - Files and folders a scan could not check (no permission, locked, too large, out of time) are counted,
   listed and kept in the history instead of being passed over. A file Genra could only partly look at,
   password-protected Office documents included, is no longer called safe.
+- A suspicious file is amber everywhere and never cleaned from the overview: the plan is shown first, with
+  "Bỏ qua, đừng báo nữa" beside it. Sure malware is listed first, and the done screen leads to the next file.
+- The ready-made message to a sender says "infected" for sure malware only; for a suspicious file it asks
+  whether they sent it. Getting malware back from quarantine asks once more, and says not to open it.
 
 ### Fixed
+- A program or script moved to quarantine is no longer reported as "cleaned, your data is unchanged".
+- A repair that failed and could not be put back offers its "Hoàn tác" on the screen and in the history.
+- Files cleaned under another name, or moved aside by "Dọn sạch giúp tôi", are not listed as waiting again
+  after Genra restarts.
 - False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to
   talk to Windows Script Host), modules named like `iterator.zip.js`, scripts that install software
   from its maker's own site, and Java archives called "macros that cannot be read".

@@ -6,7 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import * as api from "./api";
 import type { Failure, QuickResult, RepairDone, RepairNeedsExcel, RepairNotDone, RepairView, ScanResult, Severity, Undo } from "./api";
 import { icon, line, mark, trigramPattern, type Tone } from "./icons";
-import { attention, conclude, entryScope, type ScanScope } from "./verdict";
+import { asksBeforeRestore, attention, conclude, entryScope, isSure, repairKind, worstFirst, type ScanScope } from "./verdict";
 import { t, setLang, getLang, type Lang } from "./i18n";
 
 type Page = "overview" | "scan" | "machine" | "settings";
@@ -79,6 +79,8 @@ const state = {
   historyAll: false,
   hitsAll: false,
   uncheckedAll: false,
+  /** The quarantined malware the user is being asked about before it goes back. */
+  restoring: "",
   /** "Quét tuỳ chọn": the whole computer, or the folders picked (removable with ×). */
   custom: { open: false, full: false, folders: [] as string[] },
   machine: null as api.MachineOverview | null,
@@ -179,7 +181,7 @@ const tr = (vi: string, en?: string | null) => (getLang() === "en" && en ? en : 
 
 const tone = (r: ScanResult): Tone => {
   const v = r.report.verdict;
-  if (v === "malware" && !r.hash_only) return "bad";
+  if (isSure(r)) return "bad";
   if (v === "malware" || v === "suspicious") return "warn";
   return "ok";
 };
@@ -253,11 +255,11 @@ function sidebar(): string {
 
 // ---------- Tổng quan
 
-/** Files found and not dealt with yet: the folder guard's first, then the last scan's. */
+/** Files found and not dealt with yet, sure malware first: the folder guard's, then the last scan's. */
 function remainingHits(): ScanResult[] {
   const all = [...state.guardHits, ...(state.quick.result?.hits ?? [])];
   const seen = new Set<string>();
-  return all.filter((h) => !state.quick.handled.has(h.path) && !seen.has(h.path) && seen.add(h.path));
+  return worstFirst(all.filter((h) => !state.quick.handled.has(h.path) && !seen.has(h.path) && seen.add(h.path)));
 }
 
 function guardFooter(): string {
@@ -360,15 +362,15 @@ function band(): string {
     title = t("band.loading");
   } else if (hits.length) {
     const first = hits[0];
-    const bad = hits.some((h) => !h.hash_only);
-    tn = bad ? "bad" : "warn";
-    title = t("band.hits.title", { n: hits.length });
+    const sure = isSure(first);
+    tn = sure ? "bad" : "warn";
+    title = t(sure ? "band.hits.title" : "band.look.title", { n: hits.length });
     const what = first.hash_only ? t("status.hash").toLowerCase() : familyName(topFinding(first)?.family ?? "");
     text = [
       hits.length > 1 ? t("band.hits.more", { name: first.name, what, more: hits.length - 1 }) : t("band.hits.one", { name: first.name, what }),
-      t(first.hash_only ? "band.hits.suspicious" : "band.hits.promise"),
+      t(sure ? "band.hits.promise" : "band.look.text"),
     ];
-    action = first.hash_only ? primary("band-look", t("band.look")) : primary("band-clean", t("band.clean"));
+    action = sure ? primary("band-clean", t("band.clean")) : primary("band-look", t("band.look"));
   } else {
     const last = lastQuickEntry();
     const pending = pendingItems().length;
@@ -434,8 +436,8 @@ const HIT_ROWS = 5;
 function openItems(e: api.Entry): api.HitItem[] {
   const dealt = new Set(
     (state.history?.entries ?? [])
-      .filter((x) => x.at >= e.at && (x.kind === "repair" || x.kind === "quarantine") && !x.undone && x.path)
-      .map((x) => x.path as string),
+      .filter((x) => x.at >= e.at && (x.kind === "repair" || x.kind === "quarantine") && !x.undone)
+      .flatMap((x) => [x.path as string, ...(x.sources ?? [])]),
   );
   return (e.items ?? []).filter((i) => !dealt.has(i.path) && !state.quick.handled.has(i.path));
 }
@@ -531,7 +533,7 @@ function uncheckedCard(): string {
   </section>`;
 }
 
-type Row = { at: number; tone: Tone; name: string; sub: string; undo?: Undo; undoLabel?: string; undone?: boolean };
+type Row = { at: number; tone: Tone; name: string; sub: string; undo?: Undo; undoLabel?: string; undone?: boolean; ask?: boolean };
 
 function historyRows(): Row[] {
   const h = state.history;
@@ -545,7 +547,17 @@ function historyRows(): Row[] {
           at: e.at,
           tone: e.undone ? "soon" : "ok",
           name: e.name,
-          sub: [t("history.repaired"), fam, when].filter(Boolean).join(" · "),
+          sub: [t(e.path ? "history.repaired" : "history.quarantined"), fam, when].filter(Boolean).join(" · "),
+          undo: e.can_undo ? e.undo : undefined,
+          undoLabel: t("history.undo"),
+          undone: e.undone,
+        };
+      case "unfinished":
+        return {
+          at: e.at,
+          tone: e.undone ? "soon" : "warn",
+          name: e.name,
+          sub: [t("history.unfinished"), fam, when].filter(Boolean).join(" · "),
           undo: e.can_undo ? e.undo : undefined,
           undoLabel: t("history.undo"),
           undone: e.undone,
@@ -573,11 +585,12 @@ function historyRows(): Row[] {
       case "quarantine":
         return {
           at: e.at,
-          tone: e.undone ? "soon" : "bad",
+          tone: e.undone ? "soon" : e.verdict === "malware" ? "bad" : "warn",
           name: e.name,
           sub: [t("history.quarantined"), fam, when].filter(Boolean).join(" · "),
           undo: e.can_undo ? e.undo : undefined,
           undoLabel: t("history.restore"),
+          ask: asksBeforeRestore(e.verdict),
           undone: e.undone,
         };
       case "quick_scan": {
@@ -610,7 +623,8 @@ function historyRows(): Row[] {
   for (const i of h.other_quarantine)
     rows.push({
       at: i.quarantined_at,
-      tone: "bad",
+      tone: "warn",
+      ask: true,
       name: baseName(i.original_path),
       sub: [t("history.quarantined"), i.reason ? familyName(i.reason) : "", fmtWhen(i.quarantined_at)].filter(Boolean).join(" · "),
       undo: { type: "quarantine", id: i.id },
@@ -634,8 +648,9 @@ function historyCard(): string {
   const shown = state.historyAll ? rows : rows.slice(0, HISTORY_ROWS);
   const list = shown
     .map((r, i) => {
+      if (r.undo && state.restoring === r.undo.id) return `<li class="row">${icon(r.tone)}<div class="row-text"><div class="row-name">${esc(r.name)}</div>${confirmRestore(r.undo.id)}</div></li>`;
       const act = r.undo
-        ? `<button class="link with-icon" data-action="undo" data-type="${r.undo.type}" data-id="${esc(r.undo.id)}" data-fid="undo-${i}"${busyAttr(`undo:${r.undo.id}`)}>${line("undo-2", 16)}${esc(r.undoLabel ?? "")}<span class="sr-only"> ${esc(r.name)}</span></button>`
+        ? `<button class="link with-icon" data-action="${r.ask ? "restore-ask" : "undo"}" data-type="${r.undo.type}" data-id="${esc(r.undo.id)}" data-fid="undo-${i}"${busyAttr(`undo:${r.undo.id}`)}>${line("undo-2", 16)}${esc(r.undoLabel ?? "")}<span class="sr-only"> ${esc(r.name)}</span></button>`
         : r.undone
           ? `<span class="muted caption">${esc(t("history.undone"))}</span>`
           : "";
@@ -650,6 +665,13 @@ function historyCard(): string {
     <h2 class="overline" id="history-title">${esc(t("history.title"))}</h2>
     ${list ? `<ul class="rows">${list}</ul>${more}` : `<p class="empty">${esc(t("history.empty"))}</p>`}
   </section>`;
+}
+
+/** Asked in place before malware goes back where it was: "Lấy lại" sits among harmless undo buttons. */
+function confirmRestore(id: string): string {
+  return `<div class="confirm" role="group" aria-label="${esc(t("restore.ask"))}"><p>${esc(t("restore.ask"))}</p>
+    <div class="actions"><button class="btn small" data-action="restore-no" data-fid="restore-no">${esc(t("restore.no"))}</button>
+      <button class="link" data-action="undo" data-type="quarantine" data-id="${esc(id)}" data-fid="restore-yes"${busyAttr(`undo:${id}`)}>${esc(t("restore.yes"))}</button></div></div>`;
 }
 
 function noticeBlock(): string {
@@ -675,9 +697,9 @@ function statsRow(): string {
   const lastScan = h.entries.find((e) => e.kind === "quick_scan" && !e.stopped);
   const week = now - 7 * DAY;
   const blocked =
-    h.entries.filter((e) => e.kind === "quarantine" && !e.undone && e.at >= week).length +
+    h.entries.filter((e) => (e.kind === "quarantine" || (e.kind === "repair" && !e.path)) && !e.undone && e.at >= week).length +
     h.other_quarantine.filter((q) => q.quarantined_at >= week).length;
-  const cleaned = h.entries.filter((e) => e.kind === "repair" && !e.undone && e.can_undo && e.at >= now - KEEP_DAYS * DAY);
+  const cleaned = h.entries.filter((e) => e.kind === "repair" && !!e.path && !e.undone && e.can_undo && e.at >= now - KEEP_DAYS * DAY);
   if (!lastScan && !blocked && !cleaned.length) return "";
   const oldest = cleaned.length ? Math.min(...cleaned.map((e) => e.at)) : 0;
   const daysLeft = Math.max(1, Math.ceil((oldest + KEEP_DAYS * DAY - now) / DAY));
@@ -875,12 +897,18 @@ function threatResult(r: ScanResult): string {
     status = `<div class="notice warn" role="alert">${icon("warn")}<span><strong>${esc(t("failed.title"))}.</strong> ${esc(
       a.f.code === "not_allowed" ? t("scan.error.not_allowed") : t("failed.text", { detail: a.f.detail }),
     )}</span></div>`;
-  const primary = quarantineOnly
+  // Not put back yet: the one thing to press is the undo the text speaks of.
+  const stuck = a.s === "not_done" && !a.v.rolled_back ? a.v.report.group_id : "";
+  const macros = ["macro", "downloader"].includes(topFinding(r)?.family ?? "");
+  const cleanLabel = tn === "bad" ? t("result.clean") : !office ? t("result.quarantine") : t(macros ? "result.clean.macros" : "result.clean.office");
+  const primary = stuck
+    ? `<button class="btn primary with-icon" data-action="undo" data-type="group" data-id="${esc(stuck)}" data-fid="undo-stuck"${busyAttr(`undo:${stuck}`)}>${line("undo-2", 16)}${esc(t("done.undo"))}</button>`
+    : quarantineOnly
     ? `<button class="btn primary" data-action="quarantine" data-fid="quarantine"${working ? " disabled" : ""}>${esc(
         working ? t("result.quarantining") : t("result.quarantine"),
       )}</button>`
     : `<button class="btn primary" data-action="clean" data-fid="clean"${working ? " disabled" : ""}>${esc(
-        working ? t("result.cleaning") : t("result.clean"),
+        working ? t("result.cleaning") : cleanLabel,
       )}</button>`;
   return `<section class="card hero result ${tn === "bad" ? "danger" : "warning"}" aria-labelledby="res-title">
     ${icon(tn)}
@@ -893,17 +921,17 @@ function threatResult(r: ScanResult): string {
       <div><h3 class="overline">${esc(t(r.report.verdict === "malware" && !r.hash_only ? "result.what" : "result.why"))}</h3>
         <ul class="bullets ${tn}">${threatBullets(r).map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>
       ${tn === "warn" && !r.hash_only ? `<p class="flat">${esc(advice(r))}</p>` : ""}
-      ${status || `<div class="card inset plan"><h3 class="overline">${esc(t("result.plan"))}</h3><ul class="steps">${plan}</ul>${planNote}</div>`}
+      ${status || `<div class="card inset plan"><h3 class="overline">${esc(t(tn === "bad" ? "result.plan" : "result.plan.suspicious"))}</h3><ul class="steps">${plan}</ul>${planNote}</div>`}
       <div class="actions">
         ${primary}
+        ${
+          tn === "warn" && !stuck
+            ? `<button class="btn" data-action="trust" data-path="${esc(r.path)}" data-fid="trust"${working ? " disabled" : busyAttr("trust")}>${esc(t("trust.action"))}</button>`
+            : ""
+        }
         <button class="link" data-action="details" data-fid="details" aria-expanded="${state.details}" aria-controls="details">${esc(
           t(state.details ? "result.details.hide" : "result.details"),
         )}</button>
-        ${
-          r.report.verdict === "suspicious" || r.hash_only
-            ? `<button class="link quiet push" data-action="trust" data-path="${esc(r.path)}" data-fid="trust"${busyAttr("trust")}>${esc(t("trust.action"))}</button>`
-            : ""
-        }
         ${
           state.report.status === "done"
             ? ""
@@ -979,30 +1007,44 @@ function doneResult(a: Extract<Act, { s: "repaired" }>): string {
   } else if (d.cleaned.length > 1) {
     items.push(item("ok", t("done.clean.many", { n: d.cleaned.length }), t("done.clean.many.detail", { name: d.cleaned[0].name, more: d.cleaned.length - 1 })));
   }
-  items.push(item("ok", t("done.quarantine"), t("done.quarantine.detail")));
-  const m = d.machine ?? { stopped: 0, startup: 0, unlocked: 0, shown: 0, left: 0 };
+  const m = d.machine;
+  const kind = repairKind(d);
+  if (kind !== "left") items.push(item("ok", t(kind === "moved" ? "done.moved" : "done.quarantine"), t("done.quarantine.detail")));
   for (const k of ["stopped", "startup", "unlocked", "shown"] as const)
     if (m[k] > 0) items.push(item("ok", t(`done.${k}`), t(`done.${k}.detail`, { n: m[k] })));
-  if (d.verified) items.push(item("ok", t("done.verify"), t("done.verify.detail")));
+  if (d.verified && kind === "cleaned") items.push(item("ok", t("done.verify"), t("done.verify.detail")));
   if (m.left > 0) items.push(item("warn", t("done.left"), t("done.left.detail", { n: m.left })));
   const machine = d.xlstart.length > 0 || m.stopped + m.startup + m.unlocked > 0;
   const first = d.cleaned[0];
+  const next = nextFile();
   return `<section class="card hero result" aria-labelledby="res-title">
-    ${icon("ok")}
+    ${icon(m.left > 0 ? "warn" : "ok")}
     <div class="result-body">
       <div class="result-head">
-        <h2 id="res-title">${esc(t(m.left > 0 ? "done.title.partial" : machine ? "done.title.machine" : "done.title"))}</h2>
-        <p>${esc(t(m.left > 0 ? "done.text.partial" : machine ? "done.text.machine" : "done.text"))}</p>
+        <h2 id="res-title">${esc(t(m.left > 0 ? "done.title.partial" : kind === "moved" ? (machine ? "done.title.moved_machine" : "quarantined.title") : machine ? "done.title.machine" : "done.title"))}</h2>
+        <p>${esc(m.left > 0 ? t("done.text.partial") : kind === "moved" ? t("quarantined.text", { name: d.name }) : t(machine ? "done.text.machine" : "done.text"))}</p>
       </div>
       <ul class="done-steps" data-fid="done-steps">${items.join("")}</ul>
       ${tellSender(first?.name ?? d.name, d.family)}
+      ${next.text}
       ${a.error ? `<div class="notice warn" role="alert">${icon("warn")}<span>${esc(a.error)}</span></div>` : ""}
       <div class="actions">
-        ${first ? `<button class="btn primary" data-action="reveal" data-path="${esc(first.clean_path)}" data-fid="reveal-clean">${esc(t("result.reveal"))}</button>` : ""}
+        ${next.button}
+        ${first ? `<button class="btn${next.button ? "" : " primary"}" data-action="reveal" data-path="${esc(first.clean_path)}" data-fid="reveal-clean">${esc(t("result.reveal"))}</button>` : ""}
         <button class="link with-icon" data-action="undo-repair" data-fid="undo-repair"${a.undoing ? " disabled" : ""}>${line("undo-2", 18)}${esc(t("done.undo"))}</button>
       </div>
     </div>
   </section>`;
+}
+
+/** After one file is dealt with: how many are left, and the way to the next one. */
+function nextFile(): { text: string; button: string } {
+  const n = remainingHits().length;
+  if (!n) return { text: "", button: "" };
+  return {
+    text: `<div class="notice warn" role="status">${icon("warn")}<span>${esc(t("next.left", { n }))}</span></div>`,
+    button: `<button class="btn primary" data-action="band-look" data-fid="next">${esc(t("next.button"))}</button>`,
+  };
 }
 
 /** What the message calls the threat: the plain family name, else "mã độc" / "malware". */
@@ -1016,9 +1058,11 @@ function threatWords(family: string): string {
 /** Mock 5: the note to tell the sender, and "Soạn lời nhắn" with a message ready to paste in Zalo. */
 function tellSender(name: string, family: string): string {
   const c = state.compose;
+  // Only sure malware is worth telling someone their computer may be infected; otherwise it is a question.
+  const sure = state.scan.status === "done" && isSure(state.scan.result);
   if (!c.open)
-    return `<div class="card inset tell">${line("message-square")}<span>${esc(t("done.tell"))}</span>
-      <button class="btn small push" data-action="compose" data-name="${esc(name)}" data-family="${esc(family)}" data-fid="compose">${esc(t("message.compose"))}</button></div>`;
+    return `<div class="card inset tell">${line("message-square")}<span>${esc(t(sure ? "done.tell" : "done.ask"))}</span>
+      <button class="btn small push" data-action="compose" data-name="${esc(name)}" data-family="${esc(family)}"${sure ? " data-sure" : ""} data-fid="compose">${esc(t("message.compose"))}</button></div>`;
   return `<section class="card inset compose" aria-labelledby="compose-title">
     <h3 class="overline" id="compose-title">${esc(t("message.title"))}</h3>
     <p class="muted caption" style="margin:0 0 10px">${esc(t("message.hint"))}</p>
@@ -1070,14 +1114,19 @@ function excelResult(a: Extract<Act, { s: "excel" }>): string {
 
 function quarantinedResult(q: api.Quarantined): string {
   const r = state.scan.status === "done" ? state.scan.result : null;
+  const next = nextFile();
+  const ask = !r || isSure(r);
   return `<section class="card hero result" aria-labelledby="res-title">
     ${icon("ok")}
     <div class="result-body">
       <div class="result-head"><h2 id="res-title">${esc(t("quarantined.title"))}</h2><p>${esc(t("quarantined.text", { name: q.name }))}</p></div>
       ${tellSender(q.name, r ? (topFinding(r)?.family ?? "") : "")}
+      ${next.text}
+      ${state.restoring === q.id ? confirmRestore(q.id) : ""}
       <div class="actions">
-        <button class="btn primary" data-action="pick" data-fid="again">${esc(t("result.again"))}</button>
-        <button class="link with-icon" data-action="undo" data-type="quarantine" data-id="${esc(q.id)}" data-fid="undo-q"${busyAttr(`undo:${q.id}`)}>${line("undo-2", 18)}${esc(t("history.restore"))}</button>
+        ${next.button}
+        <button class="btn${next.button ? "" : " primary"}" data-action="pick" data-fid="again">${esc(t("result.again"))}</button>
+        <button class="link with-icon" data-action="${ask ? "restore-ask" : "undo"}" data-type="quarantine" data-id="${esc(q.id)}" data-fid="undo-q"${busyAttr(`undo:${q.id}`)}>${line("undo-2", 18)}${esc(t("history.restore"))}</button>
       </div>
     </div>
   </section>`;
@@ -1474,6 +1523,7 @@ function render(focusHeading = false) {
 function go(p: Page) {
   state.page = p;
   state.notice = null;
+  state.restoring = "";
   if (p === "scan" && (state.act.s === "repaired" || state.act.s === "quarantined")) {
     state.act = { s: "idle" };
     state.scan = { status: "idle" };
@@ -1562,7 +1612,8 @@ async function pick() {
 
 /** Paths a finished repair dealt with, so the band stops listing them. */
 function markHandled(v: RepairDone, path: string) {
-  state.quick.handled.add(path);
+  // A program Windows would not let go of is still there.
+  if (repairKind(v) !== "left") state.quick.handled.add(path);
   for (const c of v.cleaned) state.quick.handled.add(c.original_path);
 }
 
@@ -1736,12 +1787,17 @@ async function quarantine() {
 }
 
 async function doUndo(u: Undo) {
+  const kind = state.history?.entries.find((e) => e.undo?.id === u.id)?.kind;
   try {
     const back = await api.undo(u);
+    // The files are back as they were, so they count as found again.
+    for (const p of back) state.quick.handled.delete(p);
     state.notice =
       u.type === "quarantine" && back[0]
-        ? { tone: "ok", text: t("restored.text", { name: baseName(back[0]) }), restored: back[0] }
-        : { tone: "ok", text: t("done.undone") };
+        ? { tone: "warn", text: t("restored.text", { name: baseName(back[0]) }), restored: back[0] }
+        : kind === "fix" || kind === "startup_off"
+          ? { tone: "ok", text: t("done.undone.machine") }
+          : { tone: "warn", text: t("done.undone") };
     if (state.page === "scan") {
       state.act = { s: "idle" };
       state.scan = { status: "idle" };
@@ -1758,6 +1814,7 @@ async function doUndo(u: Undo) {
     else state.notice = { tone: "warn", text };
   }
   if (state.act.s === "repaired") state.act.undoing = false;
+  state.restoring = "";
   render();
   void refreshHistory();
 }
@@ -1781,7 +1838,7 @@ async function startQuick(scope: ScanScope = "quick") {
   }
 }
 
-/** "Đừng báo tệp này nữa": Genra leaves this exact content alone; a changed file is checked again. */
+/** "Bỏ qua, đừng báo nữa": Genra leaves this exact content alone; a changed file is checked again. */
 async function trust(path: string) {
   try {
     const shown = state.scan.status === "done" && state.scan.result.path === path ? state.scan.result.report.sha256 : null;
@@ -1840,7 +1897,7 @@ root.addEventListener("click", (ev) => {
       void quarantine();
       break;
     case "compose":
-      state.compose = { open: true, copied: false, text: t("message.body", { name: el.dataset.name ?? "", threat: threatWords(el.dataset.family ?? "") }) };
+      state.compose = { open: true, copied: false, text: t(el.dataset.sure === undefined ? "message.ask" : "message.body", { name: el.dataset.name ?? "", threat: threatWords(el.dataset.family ?? "") }) };
       render();
       root.querySelector<HTMLElement>("#compose-text")?.focus();
       break;
@@ -1868,6 +1925,15 @@ root.addEventListener("click", (ev) => {
       void withPending(`undo:${u.id}`, () => doUndo(u));
       break;
     }
+    case "restore-ask":
+      state.restoring = el.dataset.id ?? "";
+      render();
+      root.querySelector<HTMLElement>('[data-fid="restore-no"]')?.focus();
+      break;
+    case "restore-no":
+      state.restoring = "";
+      render();
+      break;
     case "quick":
       void startQuick();
       break;

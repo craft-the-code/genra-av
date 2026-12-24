@@ -1,4 +1,4 @@
-//! Files the user said are fine ("Đừng báo tệp này nữa"), by SHA-256: `<data_dir>/trusted.json`.
+//! Files the user said are fine ("Bỏ qua, đừng báo nữa"), by SHA-256: `<data_dir>/trusted.json`.
 //!
 //! A hash names one exact content, so a trusted file that changes (an infected copy, a new version)
 //! is checked again like any other. The list stays on this computer. It is applied after the scan,

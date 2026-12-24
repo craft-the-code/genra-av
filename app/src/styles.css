@@ -404,3 +404,6 @@ legend { font-size: 17px; line-height: 24px; font-weight: 700; padding: 0; margi
 .row.compact + .row.compact { border-top: 0; }
 .health-summary .link { margin-top: 8px; }
 @media (max-width: 560px) { .stats { grid-template-columns: 1fr; } }
+
+/* "Tệp này có mã độc. Vẫn lấy lại?", asked where the button was. */
+.confirm p { margin: 2px 0 8px; font-size: 13px; }

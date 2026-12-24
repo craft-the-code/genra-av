@@ -225,8 +225,8 @@ fn found(app: &AppHandle, hit: ScanResult, told: &mut Told, place: impl FnOnce(&
     if should_block(&hit) {
         let rules = st.rules();
         match crate::repair::quarantine_file(&st.data, &rules, Path::new(&hit.path), Some(&hit.report.sha256)) {
-            Ok(item) => {
-                let name = crate::record_quarantine(&st, &item);
+            Ok((item, verdict)) => {
+                let name = crate::record_quarantine(&st, &item, verdict);
                 let lang = st.lang();
                 let place = place(&lang);
                 if told.first(&hit.path, &hit.report.sha256, Instant::now()) {

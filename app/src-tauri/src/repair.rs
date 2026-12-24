@@ -7,6 +7,7 @@
 use crate::packs::Loaded;
 use anyhow::{bail, Context, Result};
 use genra_av_core::quarantine::Quarantine;
+use genra_av_core::rules::Severity;
 use genra_av_core::{clean, scan_named, Report};
 use genra_av_machine::repair::{Action, Outcome, Plan, RunReport, StepState};
 use serde::Serialize;
@@ -73,7 +74,7 @@ pub fn precheck(rules: &Loaded, path: &Path) -> std::result::Result<Report, Fail
     let bytes = read_checked(path).map_err(|e| Failure::failed("read", e))?;
     // As the result screen showed it (Defender's answer is remembered for the session).
     let report = crate::quick::checked(scan_named(&crate::util::file_name(path), &bytes, Some(&rules.pack), Some(&rules.reputation)), path, rules);
-    if report.verdict.is_none_or(|v| v < genra_av_core::rules::Severity::Suspicious) {
+    if report.verdict.is_none_or(|v| v < Severity::Suspicious) {
         return Err(Failure::failed("nothing_to_clean", "the file has no finding to clean"));
     }
     // A worm copy in Excel's startup folder is moved out, not cleaned, and anything that is not
@@ -102,7 +103,9 @@ pub fn keep_cleanable(plan: &mut Plan) {
 ///
 /// `unasked` is the hash the folder guard acted on. It moves files without anyone pressing a button, so
 /// the file must still be that one and still be malware when it is read again here.
-pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path, unasked: Option<&str>) -> std::result::Result<genra_av_core::quarantine::Item, Failure> {
+///
+/// Returns the verdict it had, as the window shows it: a match on public lists alone is "suspicious".
+pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path, unasked: Option<&str>) -> std::result::Result<(genra_av_core::quarantine::Item, Severity), Failure> {
     let size = std::fs::metadata(path).map_err(|e| Failure::failed("read", e))?.len();
     let report = crate::quick::scan_path(path, size, rules).map_err(|e| Failure::failed("read", e))?;
     // The reason kept with the item is the one the result screen named (Defender's family too).
@@ -111,7 +114,9 @@ pub fn quarantine_file(data: &Path, rules: &Loaded, path: &Path, unasked: Option
         return Err(Failure::failed("changed", "the file changed since it was found"));
     }
     let q = quarantine(data).map_err(|e| Failure::failed("quarantine", e))?;
-    q.put(path, &report.sha256, &family_of(&report)).map_err(|e| Failure::failed("quarantine", format!("{e:#}")))
+    let item = q.put(path, &report.sha256, &family_of(&report)).map_err(|e| Failure::failed("quarantine", format!("{e:#}")))?;
+    let sure = report.verdict == Some(Severity::Malware) && !crate::quick::hash_only(&report);
+    Ok((item, if sure { Severity::Malware } else { Severity::Suspicious }))
 }
 
 /// A cleaned file on the done screen.
@@ -155,6 +160,8 @@ pub enum RepairView {
 /// unlocked, items on a USB stick shown again, and steps Windows did not allow (said once).
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct MachineDone {
+    /// Files moved to quarantine whole (nothing in them to keep), the detected one included.
+    pub moved: usize,
     pub stopped: usize,
     pub startup: usize,
     pub unlocked: usize,
@@ -177,6 +184,7 @@ fn machine_done(plan: &Plan, report: &RunReport) -> MachineDone {
                 m.left += 1;
                 continue;
             }
+            Action::QuarantineFile { .. } => &mut m.moved,
             _ => continue,
         };
         if done {
@@ -352,7 +360,7 @@ mod tests {
         let states = [StepState::Done, StepState::Done, StepState::Done, StepState::NotAllowed, StepState::Skipped, StepState::Done];
         let v = view(&p, "x.js", "", report(Outcome::Done, &states));
         let RepairView::Done { machine, .. } = &v else { panic!("{v:?}") };
-        assert_eq!(machine, &MachineDone { stopped: 1, startup: 1, unlocked: 0, shown: 1, left: 1 });
+        assert_eq!(machine, &MachineDone { moved: 1, stopped: 1, startup: 1, unlocked: 0, shown: 1, left: 1 });
         assert_eq!(serde_json::to_value(&v).unwrap()["machine"]["left"], 1);
     }
 }

@@ -35,6 +35,8 @@ pub enum Kind {
     Fix,
     /// "Tắt" on a startup item; `name` is the item.
     StartupOff,
+    /// A repair that failed and could not put everything back: "Hoàn tác" tries again.
+    Unfinished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,9 @@ pub struct Entry {
     pub verdict: Option<Severity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// Repair: where the files it dealt with were found. `path` is the clean copy, which may have another name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
     /// Quick scan: files looked at, and how many needed action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
@@ -96,6 +101,7 @@ impl Entry {
             kind,
             name: name.into(),
             path: None,
+            sources: Vec::new(),
             verdict: None,
             family: None,
             files: None,
