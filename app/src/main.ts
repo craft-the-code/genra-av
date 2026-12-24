@@ -6,6 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import * as api from "./api";
 import type { Failure, QuickResult, RepairDone, RepairNeedsExcel, RepairNotDone, RepairView, ScanResult, Severity, Undo } from "./api";
 import { icon, line, mark, trigramPattern, type Tone } from "./icons";
+import { attention, conclude, entryScope, type ScanScope } from "./verdict";
 import { t, setLang, getLang, type Lang } from "./i18n";
 
 type Page = "overview" | "scan" | "machine" | "settings";
@@ -77,6 +78,7 @@ const state = {
   history: null as api.HistoryView | null,
   historyAll: false,
   hitsAll: false,
+  uncheckedAll: false,
   /** "Quét tuỳ chọn": the whole computer, or the folders picked (removable with ×). */
   custom: { open: false, full: false, folders: [] as string[] },
   machine: null as api.MachineOverview | null,
@@ -228,7 +230,7 @@ function rulesLine(): string {
 /** Mock 1: a red dot on "Máy của bạn" while a health fix or an unknown-and-bad startup item waits. */
 function machineNeedsYou(): boolean {
   const m = state.machine;
-  return !!m && (attention(m).length > 0 || m.startup.some((s) => s.verdict === "bad"));
+  return !!m && (attention(m.health).length > 0 || m.startup.some((s) => s.verdict === "bad"));
 }
 
 function sidebar(): string {
@@ -291,15 +293,11 @@ function pendingItems(): Pending[] {
   return out;
 }
 
-type ScanScope = "quick" | "full" | "folder";
-
-/** The scope a history entry was scanned with (older entries are quick scans). */
-function entryScope(e: api.Entry): ScanScope {
-  return e.path ? "folder" : e.name === "full" ? "full" : "quick";
-}
-
-function safeText(scope: ScanScope, folder: string, at: number, files: number, folders = 1): string {
-  const args = { when: t("time.at", { time: fmtWhen(at) }), files: nf(files), folder: shortFolder(folder), n: folders };
+/** What the last scan covered and when. */
+function scannedText(e: api.Entry): string {
+  const scope = entryScope(e);
+  const folders = e.folders ?? 1;
+  const args = { when: t("time.at", { time: fmtWhen(e.at) }), files: nf(e.files ?? 0), folder: shortFolder(e.path ?? ""), n: folders };
   const key =
     scope === "full" ? "band.safe.full" : scope === "folder" ? (folders > 1 ? "band.safe.folders" : "band.safe.folder") : "band.safe.text";
   return t(key, args);
@@ -379,27 +377,30 @@ function band(): string {
       title = t("band.previous.title", { n: pending });
       text = [t("band.previous.listed")];
       action = primary("quick", t("band.scan"));
-    } else if (last?.stopped) {
-      // A stopped scan saw only part of the computer: never call that "safe".
-      title = t("band.stopped.title");
-      text = [t("band.stopped.text", { files: nf(last.files ?? 0) })];
-      action = primary("quick", t("band.scan"));
     } else if (last && (last.hits ?? 0) > 0 && !(last.items ?? []).length) {
       // Written before scans kept their file list.
       tn = "warn";
       title = t("band.previous.title", { n: last.hits ?? 0 });
       text = [t("band.previous.text")];
       action = primary("quick", t("band.scan"));
-    } else if (last) {
-      ok = true;
-      tn = "ok";
-      title = t("band.safe.title");
-      text = [safeText(entryScope(last), last.path ?? "", last.at, last.files ?? 0, last.folders ?? 1)];
-      action = secondary("quick", t("band.scan"));
     } else {
-      title = t("band.never.title");
-      text = [t("band.never.text")];
-      action = primary("quick", t("band.scan"));
+      const health = state.machine?.health ?? null;
+      const said = conclude(last, health);
+      ok = said === "safe" || said === "scan_clear" || said === "folder_clear";
+      tn = ok ? "ok" : said === "health" ? "warn" : said === "unchecked" ? "soon" : "mark";
+      action = ok || said === "unchecked" ? secondary("quick", t("band.scan")) : primary("quick", t("band.scan"));
+      if (said === "health") {
+        const bad = (health ?? []).filter((h) => h.status === "bad");
+        title = t("band.health.title", { n: bad.length });
+        text = [...bad.map((h) => `${tr(h.title_vi, h.title_en)}: ${tr(h.detail_vi, h.detail_en)}`), ...(last ? [scannedText(last)] : [])];
+        action = `<button class="btn on-dark primary" data-action="nav" data-page="machine" data-fid="band-machine">${esc(t("health.summary.more"))}</button>`;
+      } else if (said === "unchecked") {
+        title = t("band.unchecked.title");
+        text = [t("band.unchecked.text", { n: nf(last?.unchecked ?? 0), files: nf(last?.files ?? 0), when: t("time.at", { time: fmtWhen(last?.at ?? 0) }) })];
+      } else {
+        title = t(`band.${said}.title`);
+        text = [ok && last ? scannedText(last) : t(`band.${said}.text`, { files: nf(last?.files ?? 0) })];
+      }
     }
   }
   if (q.error) text.push(t("band.error", { detail: q.error }));
@@ -510,6 +511,26 @@ function hitsCard(): string {
   </section>`;
 }
 
+/** "Chưa kiểm tra được": what the last scan met and could not check, and why. */
+function uncheckedCard(): string {
+  const r = state.quick.result;
+  if (state.quick.running || !r?.unchecked) return "";
+  const rows = r.unchecked_items
+    .slice(0, state.uncheckedAll ? undefined : HIT_ROWS)
+    .map(
+      (u) => `<li class="row">${icon("soon")}<div class="row-text"><div class="row-name" title="${esc(u.path)}">${esc(baseName(u.path) || u.path)}</div><div class="row-sub">${esc(t(`unchecked.${u.why}`))} · ${esc(shortFolder(u.path))}</div></div></li>`,
+    )
+    .join("");
+  const more =
+    r.unchecked_items.length > HIT_ROWS
+      ? `<button class="link quiet" data-action="unchecked-all" data-fid="unchecked-all">${esc(state.uncheckedAll ? t("history.less") : t("unchecked.more", { n: r.unchecked_items.length }))}</button>`
+      : "";
+  return `<section class="card hits" aria-labelledby="unchecked-title">
+    <h2 class="overline" id="unchecked-title">${esc(t("unchecked.title", { n: nf(r.unchecked) }))}</h2>
+    <ul class="rows">${rows}</ul>${more}
+  </section>`;
+}
+
 type Row = { at: number; tone: Tone; name: string; sub: string; undo?: Undo; undoLabel?: string; undone?: boolean };
 
 function historyRows(): Row[] {
@@ -563,7 +584,7 @@ function historyRows(): Row[] {
         const hits = e.hits ?? 0;
         return {
           at: e.at,
-          tone: hits ? verdictTone(e.verdict) : e.stopped ? "warn" : "ok",
+          tone: hits ? verdictTone(e.verdict) : e.stopped ? "warn" : e.unchecked || !e.files ? "soon" : "ok",
           name:
             entryScope(e) === "full"
               ? t("history.full")
@@ -572,15 +593,15 @@ function historyRows(): Row[] {
                   ? t("history.folders", { n: e.folders ?? 0 })
                   : t("history.folder", { folder: shortFolder(e.path ?? "") })
                 : t("history.quick"),
-          sub: `${t(hits ? "history.quick.hits" : e.stopped ? "history.quick.stopped" : "history.quick.safe", { files: nf(e.files ?? 0), hits })} · ${when}`,
+          sub: `${t(hits ? "history.quick.hits" : e.stopped ? "history.quick.stopped" : e.unchecked ? "history.quick.unchecked" : "history.quick.safe", { files: nf(e.files ?? 0), hits, n: nf(e.unchecked ?? 0) })} · ${when}`,
         };
       }
       default:
         return {
           at: e.at,
-          tone: verdictTone(e.verdict),
+          tone: !e.verdict && e.unchecked ? "soon" : verdictTone(e.verdict),
           name: e.name,
-          sub: [e.verdict ? (e.verdict === "malware" ? t("status.malware") : t("status.suspicious")) : t("status.safe"), fam, when]
+          sub: [e.verdict ? (e.verdict === "malware" ? t("status.malware") : t("status.suspicious")) : t(e.unchecked ? "status.partial" : "status.safe"), e.unchecked && !e.verdict ? "" : fam, when]
             .filter(Boolean)
             .join(" · "),
         };
@@ -673,12 +694,13 @@ function statsRow(): string {
 function healthSummary(): string {
   const m = state.machine;
   if (!m || state.quick.running || remainingHits().length) return "";
-  const items = [...attention(m), ...m.health.filter((x) => !attention(m).includes(x) && x.status !== "unknown")].slice(0, 4);
+  const look = attention(m.health);
+  const items = [...look, ...m.health.filter((x) => !look.includes(x) && x.status !== "unknown")].slice(0, 4);
   if (!items.length) return "";
   const rows = items
     .map((x) => `<li class="row compact">${icon(healthTone(x.status))}<div class="row-text"><div class="row-name">${esc(tr(x.title_vi, x.title_en))}</div></div><span></span></li>`)
     .join("");
-  const todo = attention(m).length;
+  const todo = look.length;
   const go = `<button class="link" data-action="nav" data-page="machine" data-fid="health-go">${esc(todo ? t("health.summary.fix", { n: todo }) : t("health.summary.more"))}</button>`;
   return `<section class="card health-summary" aria-labelledby="health-summary-title">
     <h2 class="overline" id="health-summary-title">${esc(t("machine.health"))}</h2>
@@ -693,6 +715,7 @@ function overview(): string {
     ${statsRow()}
     ${customCard()}
     ${hitsCard()}
+    ${uncheckedCard()}
     ${healthSummary()}
     ${historyCard()}
     <p class="hint">${esc(t("hint.drop"))}</p>`;
@@ -710,24 +733,26 @@ function dropZone(): string {
 
 function safeResult(r: ScanResult): string {
   const rep = r.report;
+  const notes = r.not_checked.map((n) => tr(n.vi, n.en));
+  // On Genra's own safe list the whole file is known, whatever could not be opened.
+  const partial = notes.length > 0 && !rep.allowed;
   const checked: string[] = [];
   if (rep.allowed) checked.push(t("result.safe.allowed"));
   if (rep.kind === "other") checked.push(t("result.safe.not_office"));
-  else checked.push(rep.vba_modules.length ? t("result.safe.macro_quiet") : t("result.safe.no_macro"));
-  checked.push(t("result.safe.no_match", { version: state.rules?.version ?? "" }));
-  // "Safe" must not hide what could not be looked at (a locked archive, a damaged one).
-  const notes = rep.findings.filter((f) => f.severity === "info" && (f.family === "archive" || f.family === "unreadable")).map((f) => tr(f.message_vi, f.message_en));
+  // "Safe" must not be said of what could not be looked at (a password, a locked or damaged archive).
+  else if (!partial || rep.vba_modules.length) checked.push(rep.vba_modules.length ? t("result.safe.macro_quiet") : t("result.safe.no_macro"));
+  checked.push(t(partial ? "result.partial.no_match" : "result.safe.no_match", { version: state.rules?.version ?? "" }));
   return `<section class="card hero result" aria-labelledby="res-title">
-    ${icon("ok")}
+    ${icon(partial ? "soon" : "ok")}
     <div class="result-body">
       <div class="result-head">
-        <span class="status-word ok">${esc(t("status.safe"))}</span>
-        <h2 id="res-title">${esc(t("result.safe.title"))}</h2>
+        <span class="status-word ${partial ? "soon" : "ok"}">${esc(t(partial ? "status.partial" : "status.safe"))}</span>
+        <h2 id="res-title">${esc(t(partial ? "result.partial.title" : "result.safe.title"))}</h2>
         <p>${esc(r.name)} · ${fmtSize(r.size)}</p>
       </div>
-      <div><h3 class="overline">${esc(t("result.safe.checked"))}</h3>
-        <ul class="bullets ok">${checked.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
-      ${notes.length ? `<div class="notice warn" role="note">${icon("warn")}<span>${notes.map(esc).join(" ")}</span></div>` : ""}
+      ${partial ? `<div class="notice warn" role="note">${icon("warn")}<span>${notes.map(esc).join(" ")} ${esc(t("result.partial.advice"))}</span></div>` : ""}
+      <div><h3 class="overline">${esc(t(partial ? "result.partial.checked" : "result.safe.checked"))}</h3>
+        <ul class="bullets${partial ? "" : " ok"}">${checked.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
       <div class="actions">
         <button class="btn" data-action="reveal" data-path="${esc(r.path)}" data-fid="reveal">${esc(t("result.reveal"))}</button>
         <button class="link" data-action="pick" data-fid="again">${esc(t("result.again"))}</button>
@@ -1096,10 +1121,9 @@ function scanPage(): string {
 
 // ---------- Máy của bạn (mock 6)
 
-const healthTone = (st: api.HealthStatus): Tone => (st === "unknown" ? "soon" : st);
+// Red is kept for malware (brand-system.md §2): a setting that is off is amber, first in the list.
+const healthTone = (st: api.HealthStatus): Tone => (st === "unknown" ? "soon" : st === "bad" ? "warn" : st);
 const verdictToneOf = (v: api.StartupItem["verdict"]): Tone => (v === "unknown" ? "soon" : v);
-/** Health items that need the user and have a one-press fix: shown first, as in mock 6. */
-const attention = (m: api.MachineOverview) => m.health.filter((h) => h.fix && (h.status === "warn" || h.status === "bad"));
 
 function skeletonRows(n: number): string {
   return Array.from({ length: n }, () => `<li class="row skel-row" aria-hidden="true"><span class="skel dot"></span><div class="row-text"><span class="skel bar"></span><span class="skel bar short"></span></div><span></span></li>`).join("");
@@ -1134,22 +1158,23 @@ function machinePage(): string {
       : t("machine.rules.bundled", { version: r.version })
     : "";
   const loading = !m && (state.machineLoading || !state.machineError);
-  const todo = m ? attention(m).length + m.startup.filter((s) => s.can_disable).length : 0;
+  const look = m ? attention(m.health) : [];
+  const todo = m ? look.length + m.startup.filter((s) => s.can_disable).length : 0;
   const sub = loading ? t("machine.loading") : m ? (todo ? t("machine.sub.todo", { n: todo }) : t("machine.sub.ok")) : t("machine.error", { detail: state.machineError });
 
   const cards = m
-    ? attention(m)
+    ? look
         .map((h) => {
-          const busy = state.machineBusy === h.fix;
+          const busy = !!h.fix && state.machineBusy === h.fix;
           return `<section class="card warning attention" aria-labelledby="fix-${esc(h.id)}">${icon(healthTone(h.status))}
           <div class="row-text"><h2 class="attention-title" id="fix-${esc(h.id)}">${esc(tr(h.title_vi, h.title_en))}</h2><p>${esc(tr(h.detail_vi, h.detail_en))}</p></div>
-          <button class="btn primary" data-action="fix" data-fix="${esc(h.fix ?? "")}" data-fid="fix-${esc(h.id)}"${state.machineBusy ? " disabled" : ""}>${esc(busy ? t("machine.fix.busy") : t("machine.fix"))}</button></section>`;
+          ${h.fix ? `<button class="btn primary" data-action="fix" data-fix="${esc(h.fix)}" data-fid="fix-${esc(h.id)}"${state.machineBusy ? " disabled" : ""}>${esc(busy ? t("machine.fix.busy") : t("machine.fix"))}</button>` : ""}</section>`;
         })
         .join("")
     : "";
   const health = m
     ? m.health
-        .filter((h) => !attention(m).includes(h))
+        .filter((h) => !look.includes(h))
         .map((h) => row(healthTone(h.status), tr(h.title_vi, h.title_en), tr(h.detail_vi, h.detail_en)))
         .join("")
     : loading
@@ -1635,8 +1660,18 @@ async function loadMachine(refresh: boolean) {
     state.machineError = String(e);
   }
   state.machineLoading = false;
+  machineAt = Date.now();
   // "Tổng quan" shows a health summary and the sidebar a dot, so every page redraws.
   render();
+}
+
+/** The band rests on the computer's health, and Genra runs for days in the tray: read it again when
+ * the window comes back, soon if something is wrong (the user may just have put it right). */
+let machineAt = 0;
+function refreshMachineOnReturn() {
+  const age = Date.now() - machineAt;
+  const wrong = !!state.machine && attention(state.machine.health).length > 0;
+  if (machineAt && !state.machineLoading && !state.machineBusy && age > (wrong ? 20_000 : 30 * 60_000)) void loadMachine(true);
 }
 
 /** "Sửa giúp tôi" and "Tắt" share this: run, say what happened with its undo, read the machine again. */
@@ -1954,6 +1989,10 @@ root.addEventListener("click", (ev) => {
       state.hitsAll = !state.hitsAll;
       render();
       break;
+    case "unchecked-all":
+      state.uncheckedAll = !state.uncheckedAll;
+      render();
+      break;
     case "history-all":
       state.historyAll = !state.historyAll;
       render();
@@ -2062,6 +2101,8 @@ root.addEventListener("change", (ev) => {
     );
   }
 });
+
+window.addEventListener("focus", refreshMachineOnReturn);
 
 // ---------- start
 

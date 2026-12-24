@@ -91,6 +91,12 @@ versions follow [Semantic Versioning](https://semver.org/). Each GitHub Release 
 - The false-positive check scans 1,615 pinned public files (724 before): 86 packages from
   Microsoft's public list, among them UniKey, UltraViewer and Cốc Cốc, 645 Windows scripts, and
   archives in odd formats. The detection report lists clean files by kind and false positives by rule.
+- "Máy an toàn" is said only when a scan of the usual places finished, every file it met could be checked
+  and the computer's health is in order. Defender's protection switched off now leads the overview;
+  health items without a one-press fix count as things to look at.
+- Files and folders a scan could not check (no permission, locked, too large, out of time) are counted,
+  listed and kept in the history instead of being passed over. A file Genra could only partly look at,
+  password-protected Office documents included, is no longer called safe.
 
 ### Fixed
 - False positives of 0.4.0 checks: bundled web and Node code called "hidden code" (a `.js` now has to

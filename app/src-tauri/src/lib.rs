@@ -130,7 +130,33 @@ pub struct ScanResult {
     size: u64,
     /// Only a public hash feed matched: shown as "Đáng ngờ", never moved automatically.
     hash_only: bool,
+    /// What Genra could not look at in this file, in both languages: with any of these the window
+    /// never says "safe".
+    not_checked: Vec<Note>,
     report: genra_av_core::Report,
+}
+
+#[derive(Debug, Serialize)]
+struct Note {
+    vi: String,
+    en: String,
+}
+
+impl ScanResult {
+    /// The result for `path` as the window shows it.
+    fn new(path: &Path, size: u64, report: genra_av_core::Report) -> ScanResult {
+        ScanResult {
+            name: util::file_name(path),
+            path: path.to_string_lossy().into_owned(),
+            size,
+            hash_only: quick::hash_only(&report),
+            not_checked: report
+                .not_checked()
+                .map(|f| Note { vi: f.message_vi.clone(), en: f.message_en.clone().unwrap_or_else(|| f.message_vi.clone()) })
+                .collect(),
+            report,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -196,7 +222,7 @@ async fn scan_file(app: AppHandle, path: String) -> Result<ScanResult, String> {
         let report = quick::scan_path(&p, meta.len(), &rules)?;
         let mut report = quick::checked(report, &p, &rules);
         a.state::<AppState>().look_up(&mut report);
-        Ok(ScanResult { name: util::file_name(&p), path, size: meta.len(), hash_only: quick::hash_only(&report), report })
+        Ok(ScanResult::new(&p, meta.len(), report))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -210,20 +236,11 @@ fn record_check(app: &AppHandle, result: &ScanResult) {
     let st = app.state::<AppState>();
     let top = result.report.findings.iter().max_by_key(|f| f.severity);
     st.record(Entry {
-        id: util::new_id(),
-        at: util::now(),
-        kind: Kind::Check,
-        name: result.name.clone(),
         path: Some(result.path.clone()),
         verdict: result.report.verdict.filter(|v| *v >= Severity::Suspicious),
         family: top.map(|f| f.family.clone()),
-        files: None,
-        hits: None,
-        undo: None,
-        undone: false,
-        stopped: false,
-        folders: 0,
-        items: Vec::new(),
+        unchecked: u32::from(!result.not_checked.is_empty()),
+        ..Entry::new(Kind::Check, result.name.clone())
     });
     if result.report.verdict.is_some_and(|v| v >= Severity::Suspicious) {
         send_detection(app, &result.report.sha256, top.map(|f| f.rule.clone()));
@@ -255,20 +272,11 @@ fn execute(app: &AppHandle, plan: genra_av_machine::repair::Plan, name: String, 
                 st.allow(&p);
             }
             st.record(Entry {
-                id: util::new_id(),
-                at: util::now(),
-                kind: Kind::Repair,
-                name: name.clone(),
                 path: cleaned.first().map(|c| c.clean_path.clone()),
-                verdict: None,
                 family: Some(family.clone()),
                 files: Some(plan.steps.len() as u64),
-                hits: None,
                 undo: Some(Undo::Group { id: group_id.clone() }),
-                undone: false,
-                stopped: false,
-                folders: 0,
-                items: Vec::new(),
+                ..Entry::new(Kind::Repair, name.clone())
             });
             st.invalidate_overview();
         }
@@ -416,20 +424,10 @@ async fn quarantine_file(app: AppHandle, path: String) -> Result<Quarantined, re
 pub(crate) fn record_quarantine(st: &AppState, item: &genra_av_core::quarantine::Item) -> String {
     let name = util::file_name(&item.original_path);
     st.record(Entry {
-        id: util::new_id(),
-        at: util::now(),
-        kind: Kind::Quarantine,
-        name: name.clone(),
         path: Some(item.original_path.to_string_lossy().into_owned()),
-        verdict: None,
         family: Some(item.reason.clone()),
-        files: None,
-        hits: None,
         undo: Some(Undo::Quarantine { id: item.id.clone() }),
-        undone: false,
-        stopped: false,
-        folders: 0,
-        items: Vec::new(),
+        ..Entry::new(Kind::Quarantine, name.clone())
     });
     name
 }
@@ -640,21 +638,17 @@ fn start_scan(app: AppHandle, scope: Scope) -> Result<(), String> {
             send_detection(&a, &h.report.sha256, top.map(|f| f.rule.clone()));
         }
         st.record(Entry {
-            id: util::new_id(),
             at: result.at,
-            kind: Kind::QuickScan,
             // "" for the quick scan (older entries have it too), else `full` / `folder`.
-            name: if label == "quick" { String::new() } else { label.to_string() },
             path: folder.as_ref().and_then(|d| d.first()).map(|d| d.to_string_lossy().into_owned()),
             verdict: result.hits.iter().filter_map(|h| h.report.verdict).max(),
-            family: None,
             files: Some(result.files_seen),
             hits: Some(result.hits.len() as u64),
-            undo: None,
-            undone: false,
             stopped: result.stopped,
+            unchecked: result.unchecked.min(u32::MAX as u64) as u32,
             folders: folder.map(|d| d.len() as u32).unwrap_or(0),
             items: result.hits.iter().take(history::MAX_ITEMS).map(hit_item).collect(),
+            ..Entry::new(Kind::QuickScan, if label == "quick" { String::new() } else { label.to_string() })
         });
         st.quick_running.store(false, Ordering::SeqCst);
         let _ = a.emit("quick-done", &result);
@@ -738,20 +732,9 @@ async fn fix_health(app: AppHandle, fix: machine::FixId) -> Result<genra_av_mach
     let st = app.state::<AppState>();
     if report.outcome == genra_av_machine::repair::Outcome::Done && report.steps.iter().any(|s| s.state == genra_av_machine::repair::StepState::Done) {
         st.record(Entry {
-            id: util::new_id(),
-            at: util::now(),
-            kind: Kind::Fix,
-            name: String::new(),
-            path: None,
-            verdict: None,
             family: serde_json::to_value(fix).ok().and_then(|v| v.as_str().map(String::from)),
-            files: None,
-            hits: None,
             undo: Some(Undo::Group { id: report.group_id.clone() }),
-            undone: false,
-            stopped: false,
-            folders: 0,
-            items: Vec::new(),
+            ..Entry::new(Kind::Fix, String::new())
         });
     }
     st.invalidate_overview();
@@ -776,20 +759,8 @@ async fn disable_startup(app: AppHandle, id: String) -> Result<genra_av_machine:
     .map_err(|e| e.to_string())??;
     if report.outcome == genra_av_machine::repair::Outcome::Done {
         st.record(Entry {
-            id: util::new_id(),
-            at: util::now(),
-            kind: Kind::StartupOff,
-            name,
-            path: None,
-            verdict: None,
-            family: None,
-            files: None,
-            hits: None,
             undo: Some(Undo::Group { id: report.group_id.clone() }),
-            undone: false,
-            stopped: false,
-            folders: 0,
-            items: Vec::new(),
+            ..Entry::new(Kind::StartupOff, name)
         });
     }
     st.invalidate_overview();

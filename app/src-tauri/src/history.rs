@@ -77,10 +77,37 @@ pub struct Entry {
     /// Quick scan: the files it found (at most [`MAX_ITEMS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<HitItem>,
+    /// Files and folders a scan could not check, or 1 for a checked file with a part Genra could
+    /// not look at: such a row is never shown as safe.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unchecked: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+impl Entry {
+    /// An entry made now, with nothing else known about it yet.
+    pub fn new(kind: Kind, name: impl Into<String>) -> Entry {
+        Entry {
+            id: crate::util::new_id(),
+            at: crate::util::now(),
+            kind,
+            name: name.into(),
+            path: None,
+            verdict: None,
+            family: None,
+            files: None,
+            hits: None,
+            undo: None,
+            undone: false,
+            stopped: false,
+            folders: 0,
+            items: Vec::new(),
+            unchecked: 0,
+        }
+    }
 }
 
 pub struct History {
@@ -125,22 +152,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genra-app-history-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut h = History::load(&dir);
-        let entry = |id: &str, undo: Option<Undo>| Entry {
-            id: id.into(),
-            at: 1,
-            kind: Kind::Quarantine,
-            name: id.into(),
-            path: None,
-            verdict: None,
-            family: None,
-            files: None,
-            hits: None,
-            undo,
-            undone: false,
-            stopped: false,
-            folders: 0,
-            items: Vec::new(),
-        };
+        let entry = |id: &str, undo: Option<Undo>| Entry { id: id.into(), undo, ..Entry::new(Kind::Quarantine, id) };
         h.push(entry("a", None)).unwrap();
         h.push(entry("b", Some(Undo::Quarantine { id: "q1".into() }))).unwrap();
         h.mark_undone(&Undo::Quarantine { id: "q1".into() }).unwrap();

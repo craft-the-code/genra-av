@@ -6,7 +6,7 @@
 use crate::packs::Loaded;
 use crate::ScanResult;
 use genra_av_core::rules::Severity;
-use genra_av_core::scanner::{self, Cache, Summary};
+use genra_av_core::scanner::{self, Cache, Summary, Unchecked};
 use genra_av_machine::defender::{self, Budget, Outcome};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,9 @@ pub struct QuickResult {
     pub files_seen: u64,
     pub files_read: u64,
     pub files_cached: u64,
+    /// Files and folders the scan met and could not check, and the first of them by name.
+    pub unchecked: u64,
+    pub unchecked_items: Vec<Unchecked>,
     pub roots: Vec<String>,
     pub hits: Vec<ScanResult>,
 }
@@ -140,6 +143,8 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
         total.files_read += s.files_read;
         total.files_cached += s.files_cached + s.files_rechecked;
         total.hits.extend(s.hits);
+        total.unchecked += s.unchecked;
+        total.unchecked_items.extend(s.unchecked_items);
         stopped = s.stopped;
     }
     let _ = std::fs::create_dir_all(data);
@@ -158,8 +163,7 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
             }
             let (report, outcome) = checked_with(h.report, &h.path, rules, ask);
             budget.record(outcome);
-            let hash_only = hash_only(&report);
-            ScanResult { name: crate::util::file_name(&h.path), path: h.path.to_string_lossy().into_owned(), size, hash_only, report }
+            ScanResult::new(&h.path, size, report)
         })
         // A file the user trusts is no finding any more.
         .filter(|r| r.report.verdict.is_some_and(|v| v >= Severity::Suspicious))
@@ -171,6 +175,8 @@ pub fn run_job(data: &Path, rules: &Loaded, job: &Job, emit: impl Fn(Progress)) 
         files_seen: total.files_seen,
         files_read: total.files_read,
         files_cached: total.files_cached,
+        unchecked: total.unchecked,
+        unchecked_items: total.unchecked_items,
         roots: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
         hits,
     }
@@ -200,6 +206,12 @@ mod tests {
         assert!(r.hits.is_empty());
         assert!(events.lock().unwrap().iter().all(|p| p.phase == "walking"));
         assert!(data.join("scan-cache.json").exists());
+        assert_eq!(r.unchecked, 0);
+        // What could not be checked reaches the window: it must not say "Máy an toàn" then.
+        std::fs::File::create(docs.join("big.zip")).unwrap().set_len(MAX_FILE + 1).unwrap();
+        let big = run(&data, &crate::packs::bundled(), std::slice::from_ref(&docs), |_| {});
+        assert_eq!((big.unchecked, big.unchecked_items[0].why, big.hits.len()), (1, "too_large", 0));
+        std::fs::remove_file(docs.join("big.zip")).unwrap();
         let again = run(&data, &crate::packs::bundled(), &[docs], |_| {});
         assert_eq!(again.files_cached, 1, "second run uses the cache");
         let _ = std::fs::remove_dir_all(&root);

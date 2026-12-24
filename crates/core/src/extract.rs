@@ -45,6 +45,8 @@ pub struct Facts {
     /// A BIFF8 workbook whose sheet list is encrypted, so Excel 4.0 macros cannot be checked.
     /// Office files protected with a password look the same; reported for information only.
     pub workbook_encrypted: bool,
+    /// A password-protected Office file of today's formats: all of it sits encrypted in one stream.
+    pub document_encrypted: bool,
     /// Templates a document loads from outside itself when opened (remote template injection):
     /// the target, an http(s), UNC or file address.
     pub remote_templates: Vec<String>,
@@ -636,6 +638,7 @@ fn ole_vba_inner(bytes: &[u8], f: &mut Facts, budget: &mut Budget, depth: usize)
     // Any Workbook stream, also one embedded in a Word file's ObjectPool. Read on its own budget,
     // so a large ordinary workbook does not leave too little for the embedded objects below.
     for (p, is_stream, _) in &entries {
+        f.document_encrypted |= *is_stream && name_is(p, "EncryptedPackage");
         if *is_stream && name_is(p, "Workbook") {
             let mut own = Budget::new(WORKBOOK_CAP);
             let Ok(data) = read_stream(&mut comp, p, &mut own) else { continue };
@@ -693,6 +696,17 @@ fn read_stream(comp: &mut cfb::CompoundFile<Cursor<&[u8]>>, path: &Path, budget:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_protected_document_is_never_called_checked() {
+        let mut c = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        c.create_stream("/EncryptedPackage").unwrap().write_all(&[7u8; 600]).unwrap();
+        c.create_stream("/EncryptionInfo").unwrap().write_all(&[1u8; 40]).unwrap();
+        let r = crate::scan_named("luong.xlsx", &c.into_inner().into_inner(), None, None);
+        assert_eq!(r.not_checked().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["builtin.document_encrypted"]);
+        assert!(!r.should_quarantine() && r.verdict < Some(crate::rules::Severity::Suspicious));
+        assert_eq!(crate::scan_named("a.docx", b"plain text", None, None).not_checked().count(), 0);
+    }
 
     #[test]
     fn one_scan_has_one_decompression_budget() {

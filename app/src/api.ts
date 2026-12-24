@@ -19,7 +19,9 @@ export interface Report {
   verdict: Severity | null;
   allowed: boolean;
 }
-export interface ScanResult { name: string; path: string; size: number; hash_only: boolean; report: Report }
+export interface ScanResult { name: string; path: string; size: number; hash_only: boolean; not_checked: Note[]; report: Report }
+/** Something Genra could not look at in a file, in both languages. */
+export interface Note { vi: string; en: string }
 export interface RulesInfo {
   version: number;
   published: string;
@@ -102,13 +104,17 @@ export interface Entry {
   stopped?: boolean;
   /** Folder scan: how many folders (`path` is the first). */
   folders?: number;
+  /** Files and folders a scan could not check; 1 for a checked file with a part not looked at. */
+  unchecked?: number;
 }
 export interface HitItem { path: string; name: string; verdict?: Severity; family?: string; hash_only: boolean }
 export interface QuarantineItem { id: string; original_path: string; sha256: string; size: number; reason: string; quarantined_at: number }
 export interface HistoryView { entries: Entry[]; other_quarantine: QuarantineItem[] }
 
 export interface Progress { phase: "walking" | "waiting" | "defender"; folder: string; files: number }
-export interface QuickResult { at: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; roots: string[]; hits: ScanResult[] }
+/** A file or folder a scan met and could not check. */
+export interface Unchecked { path: string; why: "folder" | "unreadable" | "too_large" | "timeout" }
+export interface QuickResult { at: number; scope: "quick" | "full" | "folder"; stopped: boolean; files_seen: number; files_read: number; files_cached: number; unchecked: number; unchecked_items: Unchecked[]; roots: string[]; hits: ScanResult[] }
 
 export type HealthStatus = "ok" | "warn" | "bad" | "unknown";
 export interface HealthItem {

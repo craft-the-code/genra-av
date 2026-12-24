@@ -91,6 +91,16 @@ impl Report {
     }
 }
 
+impl Report {
+    /// The notes that say a part of the file was not checked (locked, damaged, too large, out of
+    /// time). With one of these the file must not be called safe.
+    pub fn not_checked(&self) -> impl Iterator<Item = &Finding> {
+        self.findings.iter().filter(|f| {
+            f.severity == Severity::Info && (matches!(f.family.as_str(), "archive" | "unreadable") || f.rule.starts_with("builtin.workbook_encrypted"))
+        })
+    }
+}
+
 /// Macro entry points that run without the user asking (Office runs them on open/close).
 const AUTO_EXEC: &[&str] = &[
     "auto_open", "auto_close", "autoopen", "autoclose", "autoexec", "workbook_open",
@@ -348,6 +358,16 @@ fn builtin(facts: &extract::Facts) -> Vec<Finding> {
             severity: Severity::Info,
             message_vi: "Tệp Excel có mật khẩu nên Genra không kiểm được macro Excel 4.0 bên trong.".into(),
             message_en: Some("The Excel file is password-protected, so Genra cannot check it for Excel 4.0 macros.".into()),
+            auto_quarantine: false,
+        });
+    }
+    if facts.document_encrypted {
+        out.push(Finding {
+            rule: "builtin.document_encrypted".into(),
+            family: "unreadable".into(),
+            severity: Severity::Info,
+            message_vi: "Tệp có mật khẩu nên Genra không xem được gì bên trong.".into(),
+            message_en: Some("The file is password-protected, so Genra could not look at anything inside.".into()),
             auto_quarantine: false,
         });
     }

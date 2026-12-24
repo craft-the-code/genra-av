@@ -141,15 +141,13 @@ fn scan_one(app: Option<&AppHandle>, path: &Path, rules: &Loaded) -> Option<Scan
     if !meta.is_file() {
         return None;
     }
-    let name = crate::util::file_name(path);
     let report = crate::quick::scan_path(path, meta.len(), rules).ok()?;
     let report = crate::quick::checked_quiet(report, path, rules);
     let mut report = report;
     if let Some(st) = app.and_then(|a| a.try_state::<crate::AppState>()) {
         st.look_up(&mut report);
     }
-    let hash_only = crate::quick::hash_only(&report);
-    Some(ScanResult { name, path: path.to_string_lossy().into_owned(), size: meta.len(), hash_only, report })
+    Some(ScanResult::new(path, meta.len(), report))
 }
 
 fn is_hit(r: &ScanResult) -> bool {
@@ -452,7 +450,7 @@ mod tests {
                 auto_quarantine: auto,
             });
             report.verdict = Some(Severity::Malware);
-            ScanResult { name: name.into(), path: format!("/tmp/{name}"), size: 10, hash_only: false, report }
+            ScanResult::new(Path::new(&format!("/tmp/{name}")), 10, report)
         };
         assert!(should_block(&hit("setup.exe", true)));
         assert!(should_block(&hit("invoice.js", true)));
